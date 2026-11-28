@@ -5,9 +5,12 @@
       "already_configured": "Diese Vakuum-/Anwesenheits-Kombination ist bereits eingerichtet."
     },
     "error": {
-      "invalid_tts_service": "Bitte das Format domain.service verwenden, z. B. tts.google_translate_say.",
+      "invalid_tts_service": "Bitte eine vollständige Service-ID wie tts.google_translate_say oder tts.speak verwenden.",
       "no_rooms": "Füge mindestens einen Raum hinzu oder nutze die Raum-Erkennung aus Home Assistant, bevor du den Assistenten abschließt.",
-      "duplicate_room": "Dieser Raum ist bereits in der Liste vorhanden."
+      "duplicate_room": "Dieser Raum ist bereits in der Liste vorhanden.",
+      "tts_entity_required": "tts.speak braucht eine TTS-Entität. Wähle eine aus oder nutze einen älteren Service wie tts.google_translate_say.",
+      "invalid_room_name": "Bitte einen Raumnamen eingeben.",
+      "duplicate_area_mapping": "Dieser Bereich ist bereits einem anderen Raum zugeordnet."
     },
     "step": {
       "user": {
@@ -17,6 +20,7 @@
           "vacuum_entity_id": "Staubsauger-Entität",
           "presence_entity_id": "Anwesenheitssensor",
           "tts_service": "TTS-Service",
+          "tts_entity_id": "TTS-Entität (nötig für tts.speak)",
           "media_player_entity_id": "Media-Player-Entität",
           "vacuum_interval_days": "Saugen-Intervall in Tagen",
           "mop_interval_days": "Wischen-Intervall in Tagen",
@@ -45,17 +49,23 @@
           "room_to_remove": "Raum"
         }
       },
-      "room_discover": {
-        "title": "Räume erkennen",
-        "description": "{discovery_message}\nRäume: {rooms}"
+      "room_map": {
+        "title": "Raum {room_index} von {room_total} zuordnen",
+        "description": "{discovery_message}\n\nRaum des Staubsaugers: {room}\n\nWähle den passenden Home-Assistant-Bereich. Räume ohne Bereich werden nur eingeplant, wenn ihr Name zu einem Bereich auf der Etage des Staubsaugers passt.",
+        "data": {
+          "area_id": "Bereich"
+        }
       }
     }
   },
   "options": {
     "error": {
-      "invalid_tts_service": "Bitte das Format domain.service verwenden, z. B. tts.google_translate_say.",
+      "invalid_tts_service": "Bitte eine vollständige Service-ID wie tts.google_translate_say oder tts.speak verwenden.",
       "no_rooms": "Füge mindestens einen Raum hinzu oder nutze die Raum-Erkennung aus Home Assistant, bevor du speicherst.",
-      "duplicate_room": "Dieser Raum ist bereits in der Liste vorhanden."
+      "duplicate_room": "Dieser Raum ist bereits in der Liste vorhanden.",
+      "tts_entity_required": "tts.speak braucht eine TTS-Entität. Wähle eine aus oder nutze einen älteren Service wie tts.google_translate_say.",
+      "invalid_room_name": "Bitte einen Raumnamen eingeben.",
+      "duplicate_area_mapping": "Dieser Bereich ist bereits einem anderen Raum zugeordnet."
     },
     "step": {
       "user": {
@@ -65,6 +75,7 @@
           "vacuum_entity_id": "Staubsauger-Entität",
           "presence_entity_id": "Anwesenheitssensor",
           "tts_service": "TTS-Service",
+          "tts_entity_id": "TTS-Entität (nötig für tts.speak)",
           "media_player_entity_id": "Media-Player-Entität",
           "vacuum_interval_days": "Saugen-Intervall in Tagen",
           "mop_interval_days": "Wischen-Intervall in Tagen",
@@ -93,9 +104,12 @@
           "room_to_remove": "Raum"
         }
       },
-      "room_discover": {
-        "title": "Räume erkennen",
-        "description": "{discovery_message}\nRäume: {rooms}"
+      "room_map": {
+        "title": "Raum {room_index} von {room_total} zuordnen",
+        "description": "{discovery_message}\n\nRaum des Staubsaugers: {room}\n\nWähle den passenden Home-Assistant-Bereich. Räume ohne Bereich werden nur eingeplant, wenn ihr Name zu einem Bereich auf der Etage des Staubsaugers passt.",
+        "data": {
+          "area_id": "Bereich"
+        }
       }
     }
   }

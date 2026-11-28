@@ -5,9 +5,12 @@
       "already_configured": "This vacuum/presence combination is already configured."
     },
     "error": {
-      "invalid_tts_service": "Use the format domain.service, e.g. tts.google_translate_say.",
+      "invalid_tts_service": "Use a full service id such as tts.google_translate_say or tts.speak.",
       "no_rooms": "Add at least one room or discover rooms from Home Assistant before finishing setup.",
-      "duplicate_room": "This room already exists in the list."
+      "duplicate_room": "This room already exists in the list.",
+      "tts_entity_required": "tts.speak needs a TTS entity. Select one or use a legacy service such as tts.google_translate_say.",
+      "invalid_room_name": "Enter a room name.",
+      "duplicate_area_mapping": "This area is already mapped to another room."
     },
     "step": {
       "user": {
@@ -17,6 +20,7 @@
           "vacuum_entity_id": "Vacuum entity",
           "presence_entity_id": "Presence sensor",
           "tts_service": "TTS service",
+          "tts_entity_id": "TTS entity (required for tts.speak)",
           "media_player_entity_id": "Media player entity",
           "vacuum_interval_days": "Vacuum interval in days",
           "mop_interval_days": "Mop interval in days",
@@ -45,17 +49,23 @@
           "room_to_remove": "Room"
         }
       },
-      "room_discover": {
-        "title": "Discover rooms",
-        "description": "{discovery_message}\nRooms: {rooms}"
+      "room_map": {
+        "title": "Map room {room_index} of {room_total}",
+        "description": "{discovery_message}\n\nVacuum room: {room}\n\nPick the matching Home Assistant area. Rooms kept without an area are only scheduled if their name matches an area on the vacuum's floor.",
+        "data": {
+          "area_id": "Area"
+        }
       }
     }
   },
   "options": {
     "error": {
-      "invalid_tts_service": "Use the format domain.service, e.g. tts.google_translate_say.",
+      "invalid_tts_service": "Use a full service id such as tts.google_translate_say or tts.speak.",
       "no_rooms": "Add at least one room or discover rooms from Home Assistant before saving.",
-      "duplicate_room": "This room already exists in the list."
+      "duplicate_room": "This room already exists in the list.",
+      "tts_entity_required": "tts.speak needs a TTS entity. Select one or use a legacy service such as tts.google_translate_say.",
+      "invalid_room_name": "Enter a room name.",
+      "duplicate_area_mapping": "This area is already mapped to another room."
     },
     "step": {
       "user": {
@@ -65,6 +75,7 @@
           "vacuum_entity_id": "Vacuum entity",
           "presence_entity_id": "Presence sensor",
           "tts_service": "TTS service",
+          "tts_entity_id": "TTS entity (required for tts.speak)",
           "media_player_entity_id": "Media player entity",
           "vacuum_interval_days": "Vacuum interval in days",
           "mop_interval_days": "Mop interval in days",
@@ -93,9 +104,12 @@
           "room_to_remove": "Room"
         }
       },
-      "room_discover": {
-        "title": "Discover rooms",
-        "description": "{discovery_message}\nRooms: {rooms}"
+      "room_map": {
+        "title": "Map room {room_index} of {room_total}",
+        "description": "{discovery_message}\n\nVacuum room: {room}\n\nPick the matching Home Assistant area. Rooms kept without an area are only scheduled if their name matches an area on the vacuum's floor.",
+        "data": {
+          "area_id": "Area"
+        }
       }
     }
   }

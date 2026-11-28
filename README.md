@@ -37,7 +37,8 @@ Home Assistant custom integration (`vacuum_room_scheduler`) that tracks room cle
 3. Fill in:
    - Vacuum entity (domain `vacuum`)
    - Presence sensor (domain `binary_sensor`)
-   - TTS service (for example `tts.google_translate_say`)
+   - TTS service (for example `tts.google_translate_say` or `tts.speak`)
+   - TTS entity (domain `tts`, only needed for `tts.speak`)
    - Media player entity (domain `media_player`)
    - Vacuum interval in days
    - Mop interval in days
@@ -117,7 +118,8 @@ event_data:
 3. Folgende Werte setzen:
    - Staubsauger-Entität (Domain `vacuum`)
    - Anwesenheitssensor (Domain `binary_sensor`)
-   - TTS-Service (z. B. `tts.google_translate_say`)
+   - TTS-Service (z. B. `tts.google_translate_say` oder `tts.speak`)
+   - TTS-Entität (Domain `tts`, nur für `tts.speak` nötig)
    - Media-Player-Entität (Domain `media_player`)
    - Saugen-Intervall in Tagen
    - Wischen-Intervall in Tagen
@@ -163,7 +165,9 @@ event_data:
 ## Notes
 
 - Segment commands differ by vacuum model/integration. This integration tries `clean_segment` with common parameter formats and falls back to `vacuum.start`.
-- The scheduler tracks vacuuming and mopping separately. Start command execution still uses the configured vacuum integration command.
+- The scheduler tracks vacuuming and mopping separately. Start command execution still uses the configured vacuum integration command, so set the robot's sweep/mop mode in its own integration.
+- A room is only marked as cleaned when the run finishes without an error. If the vacuum reports a cleaning mode that differs from the requested one (for example sweep only for a mop task), the requested mode is not recorded and automatic retries back off for the prompt cooldown.
+- Changing the vacuum entity in the options rebuilds the room list, because segment IDs belong to one vacuum's map.
 - Preferred window applies to automatic and scheduled starts.
 
 ## Debug Room Discovery
@@ -178,7 +182,10 @@ Optional:
 
 ```bash
 python3 scripts/discover_rooms_debug.py --ha-config /config --vacuum vacuum.your_robot --state-file /path/to/exported_state.json
+HA_TOKEN=<long-lived token> python3 scripts/discover_rooms_debug.py --ha-config /config --vacuum vacuum.your_robot --api-url https://ha.example:8123
 ```
+
+Without `--state-file` the script reads `.storage/core.restore_state`. It only queries the live API when you pass a long-lived access token (`--token` or `HA_TOKEN`); plain `http://` is only allowed for localhost.
 
 The script reads Home Assistant registry files and prints:
 
