@@ -8,6 +8,7 @@ CONF_VACUUM_ENTITY_ID = "vacuum_entity_id"
 CONF_PRESENCE_ENTITY_ID = "presence_entity_id"
 CONF_TTS_SERVICE = "tts_service"
 CONF_MEDIA_PLAYER_ENTITY_ID = "media_player_entity_id"
+CONF_TTS_ENTITY_ID = "tts_entity_id"
 CONF_ROOMS = "rooms"
 CONF_ROOM_NAME = "name"
 CONF_SEGMENT_ID = "segment_id"
@@ -28,8 +29,14 @@ DEFAULT_WINDOW_END = "17:00:00"
 
 CHECK_INTERVAL_MINUTES = 30
 VACUUM_ACTIVITY_POLL_MINUTES = 5
-PROMPT_COOLDOWN_HOURS = 12
 REMINDER_MINUTES = 10
+# How long an accepted start request may take before the vacuum reports activity.
+START_CONFIRM_TIMEOUT_MINUTES = 15
+# Upper bounds for spoken/typed delays such as "in 2 Stunden" or "in 3 Tagen".
+MAX_RESPONSE_DELAY_HOURS = 168
+MAX_RESPONSE_DELAY_DAYS = 365
+
+TTS_SPEAK_SERVICE = "tts.speak"
 
 STORAGE_VERSION = 1
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta, time
 import logging
 import re
@@ -17,10 +18,21 @@ from homeassistant.const import (
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
 )
-from homeassistant.core import Event, HomeAssistant, ServiceCall, State, callback
+from homeassistant.core import (
+    Event,
+    HomeAssistant,
+    ServiceCall,
+    State,
+    callback,
+    valid_entity_id,
+)
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
-from homeassistant.helpers.event import async_track_point_in_time, async_track_time_interval
+from homeassistant.helpers.event import (
+    async_call_later,
+    async_track_point_in_time,
+    async_track_time_interval,
+)
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import dt as dt_util
@@ -40,6 +52,7 @@ from .const import (
     CONF_ROOM_NAME,
     CONF_ROOMS,
     CONF_SEGMENT_ID,
+    CONF_TTS_ENTITY_ID,
     CONF_TTS_SERVICE,
     CONF_VACUUM_ENTITY_ID,
     CONF_VACUUM_INTERVAL_DAYS,
@@ -54,9 +67,13 @@ from .const import (
     DEFAULT_WINDOW_START,
     DOMAIN,
     EVENT_RESPONSE,
+    MAX_RESPONSE_DELAY_DAYS,
+    MAX_RESPONSE_DELAY_HOURS,
     REMINDER_MINUTES,
     SERVICE_HANDLE_RESPONSE,
+    START_CONFIRM_TIMEOUT_MINUTES,
     STORAGE_VERSION,
+    TTS_SPEAK_SERVICE,
     VACUUM_ACTIVITY_POLL_MINUTES,
 )
 from .room_discovery import (
@@ -71,6 +88,15 @@ NOW_WORDS = {"jetzt", "now", "sofort", "immediately"}
 HOURS_RE = re.compile(r"\bin\s*(\d+)\s*(stunden?|hours?|h)\b", re.IGNORECASE)
 DAYS_RE = re.compile(r"\bin\s*(\d+)\s*(tagen?|tage?|days?|d)\b", re.IGNORECASE)
 TOKEN_RE = re.compile(r"\w+")
+
+EVENT_RESPONSE_SCHEMA = vol.Schema(
+    {
+        vol.Optional(ATTR_RESPONSE): vol.Any(None, cv.string),
+        vol.Optional(ATTR_ROOM): vol.Any(None, str),
+        vol.Optional(ATTR_MODE): vol.Any(None, str),
+    },
+    extra=vol.ALLOW_EXTRA,
+)
 
 CLEAN_MODE_VACUUM = "vacuum"
 CLEAN_MODE_MOP = "mop"
@@ -96,6 +122,31 @@ MODE_PAST_PARTICIPLES = {
     CLEAN_MODE_VACUUM: "vacuumed",
     CLEAN_MODE_MOP: "mopped",
 }
+
+# Results of a start attempt.
+START_OK = "started"
+START_BLOCKED_PRESENCE = "presence"
+START_BLOCKED_WINDOW = "window"
+START_BUSY = "busy"
+START_FAILED = "failed"
+
+START_FAILURE_SPEECH = {
+    START_BLOCKED_PRESENCE: "because someone is home",
+    START_BLOCKED_WINDOW: "because it is outside the preferred cleaning window",
+    START_BUSY: "because the vacuum is busy",
+    START_FAILED: "because the vacuum did not accept the command",
+}
+
+VACUUM_STATE_ERROR = "error"
+
+
+@dataclass(frozen=True)
+class PendingStart:
+    """A start request the vacuum accepted but has not finished yet."""
+
+    room: str
+    mode: str
+    requested_at: datetime
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -125,6 +176,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry."""
     unload_ok = await hass.config_entries.async_unload_platforms(entry, ["sensor"])
+    if not unload_ok:
+        return False
 
     manager: VacuumRoomSchedulerManager | None = hass.data[DOMAIN][DATA_MANAGERS].pop(
         entry.entry_id, None
@@ -132,13 +185,12 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if manager is not None:
         await manager.async_stop()
 
-    return unload_ok
+    return True
 
 
 async def async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Reload config entry after updates."""
-    await async_unload_entry(hass, entry)
-    await async_setup_entry(hass, entry)
+    await hass.config_entries.async_reload(entry.entry_id)
 
 
 def _register_services(hass: HomeAssistant) -> None:
@@ -197,6 +249,7 @@ class VacuumRoomSchedulerManager:
         self.presence_entity_id: str = self.config[CONF_PRESENCE_ENTITY_ID]
         self.tts_service: str = self.config[CONF_TTS_SERVICE]
         self.media_player_entity_id: str = self.config[CONF_MEDIA_PLAYER_ENTITY_ID]
+        self.tts_entity_id: str = str(self.config.get(CONF_TTS_ENTITY_ID) or "").strip()
         self.vacuum_interval_days: int = int(
             self.config.get(
                 CONF_VACUUM_INTERVAL_DAYS,
@@ -238,14 +291,23 @@ class VacuumRoomSchedulerManager:
 
         self._last_cleaned: dict[str, str] = {}
         self._last_prompted: dict[str, str] = {}
+        self._last_attempted: dict[str, str] = {}
         self._scheduled: dict[str, str] = {}
         self._state_listeners: list[Callable[[], None]] = []
 
         self._scheduled_unsubs: dict[str, list[Callable[[], None]]] = {}
         self._unsub_listeners: list[Callable[[], None]] = []
+        # Room/mode pairs and modes observed during the current vacuum run.
         self._vacuum_active_room_modes: set[tuple[str, str]] = set()
+        self._vacuum_run_modes: set[str] = set()
         self._vacuum_was_active: bool = False
-        self._vacuum_last_seen_signature: tuple[bool, tuple[int, ...], str | None] | None = None
+        self._vacuum_last_seen_signature: (
+            tuple[bool, tuple[int, ...], tuple[str, ...]] | None
+        ) = None
+        # Start request in flight (service call awaiting) or accepted but unfinished.
+        self._start_in_flight: bool = False
+        self._pending_start: PendingStart | None = None
+        self._unsub_pending_timeout: Callable[[], None] | None = None
 
     async def async_start(self) -> None:
         """Load state and start runtime listeners."""
@@ -262,7 +324,7 @@ class VacuumRoomSchedulerManager:
             room, mode = target
             if when <= dt_util.now():
                 self.hass.async_create_task(
-                    self._async_handle_scheduled_start(room, mode)
+                    self._async_handle_scheduled_start(room, mode, when_str)
                 )
                 continue
 
@@ -354,6 +416,7 @@ class VacuumRoomSchedulerManager:
             for unsub in unsubs:
                 unsub()
         self._scheduled_unsubs.clear()
+        self._cancel_pending_timeout()
 
         await self._async_save_state()
 
@@ -395,12 +458,12 @@ class VacuumRoomSchedulerManager:
             _LOGGER.info(
                 "Response for room %s (%s): clean now", target_room, target_mode
             )
-            started = await self._async_start_room_clean(
+            result = await self._async_start_room_clean(
                 room=target_room,
                 mode=target_mode,
                 reason="voice_now",
             )
-            if not started:
+            if result != START_OK:
                 # Keep intent intact by scheduling a near-term retry.
                 retry_at = dt_util.now() + timedelta(minutes=10)
                 await self._async_schedule_room(target_room, target_mode, retry_at)
@@ -444,6 +507,10 @@ class VacuumRoomSchedulerManager:
                     _task_key(room, CLEAN_MODE_VACUUM), value
                 )
 
+        self._last_attempted = _normalize_task_state(
+            data.get("last_attempted_by_mode", {}), self.rooms
+        )
+
         self._scheduled = _normalize_task_state(
             data.get("scheduled_by_mode", {}), self.rooms
         )
@@ -460,6 +527,7 @@ class VacuumRoomSchedulerManager:
             {
                 "last_cleaned_by_mode": self._last_cleaned,
                 "last_prompted_by_mode": self._last_prompted,
+                "last_attempted_by_mode": self._last_attempted,
                 "scheduled_by_mode": self._scheduled,
             }
         )
@@ -523,11 +591,16 @@ class VacuumRoomSchedulerManager:
         """Periodically evaluate all room/mode tasks."""
         now = dt_util.now()
         someone_home = self._is_someone_home()
+        pending_key = (
+            _task_key(self._pending_start.room, self._pending_start.mode)
+            if self._pending_start is not None
+            else None
+        )
 
         for room in self.rooms:
             for mode in CLEAN_MODES:
                 task_key = _task_key(room, mode)
-                if task_key in self._scheduled:
+                if task_key in self._scheduled or task_key == pending_key:
                     continue
 
                 overdue_days = self._days_since_clean(room, mode, now)
@@ -546,12 +619,21 @@ class VacuumRoomSchedulerManager:
                     )
                     continue
 
-                started = await self._async_start_room_clean(
+                last_attempt = _parse_datetime(self._last_attempted.get(task_key))
+                if last_attempt is not None and now - last_attempt < timedelta(
+                    hours=self.prompt_cooldown_hours
+                ):
+                    # An earlier automatic run did not confirm this task (for
+                    # example a mop task on a robot set to sweep only). Back off
+                    # instead of starting the same run every check interval.
+                    continue
+
+                result = await self._async_start_room_clean(
                     room=room,
                     mode=mode,
                     reason="overdue_auto",
                 )
-                if started:
+                if result in (START_OK, START_BUSY):
                     # Clean one room/mode task per cycle to avoid long chained runs.
                     return
 
@@ -595,9 +677,18 @@ class VacuumRoomSchedulerManager:
             self.entry.entry_id,
         )
 
-    async def _async_handle_scheduled_start(self, room: str, mode: str) -> None:
-        """Execute scheduled room/mode clean."""
+    async def _async_handle_scheduled_start(
+        self, room: str, mode: str, expected: str | None
+    ) -> None:
+        """Execute scheduled room/mode clean if the schedule is still current."""
         task_key = _task_key(room, mode)
+        if self._scheduled.get(task_key) != expected:
+            # The task was rescheduled or cleared after this callback was queued.
+            _LOGGER.debug(
+                "Ignoring stale scheduled start for room %s (%s)", room, mode
+            )
+            return
+
         self._scheduled.pop(task_key, None)
         self._cancel_scheduled_callbacks(task_key)
         await self._async_save_state()
@@ -614,15 +705,15 @@ class VacuumRoomSchedulerManager:
             )
             return
 
-        started = await self._async_start_room_clean(room, mode, reason="scheduled")
-        if started:
+        result = await self._async_start_room_clean(room, mode, reason="scheduled")
+        if result == START_OK:
             return
 
-        # If presence blocked execution, retry later.
         retry_at = dt_util.now() + timedelta(minutes=30)
         await self._async_schedule_room(room, mode, retry_at)
         await self._async_speak(
-            f"I could not start {room} {_mode_speech(mode)} because someone is home. "
+            f"I could not start {room} {_mode_speech(mode)} "
+            f"{START_FAILURE_SPEECH.get(result, 'right now')}. "
             f"I will retry at {dt_util.as_local(retry_at).strftime('%H:%M')}."
         )
 
@@ -636,107 +727,185 @@ class VacuumRoomSchedulerManager:
             "Please clear the path."
         )
 
-    async def _async_start_room_clean(self, room: str, mode: str, reason: str) -> bool:
-        """Start cleaning one room segment if conditions are met."""
+    def _start_block_reason(self) -> str | None:
+        """Return why a start is not allowed right now, or None."""
         if self._is_someone_home():
+            return START_BLOCKED_PRESENCE
+        if not self._is_in_time_window(dt_util.now()):
+            return START_BLOCKED_WINDOW
+        return None
+
+    def _vacuum_is_busy(self) -> bool:
+        """Return True if a run is requested, pending, or already in progress."""
+        if self._start_in_flight or self._pending_start is not None:
+            return True
+        return _is_vacuum_active_state(self.hass.states.get(self.vacuum_entity_id))
+
+    async def _async_start_room_clean(self, room: str, mode: str, reason: str) -> str:
+        """Request cleaning of one room segment if conditions are met.
+
+        Returns START_OK when the vacuum accepted the request. The cleaning
+        history is only updated once the run finishes (see
+        `_async_handle_vacuum_state_change`).
+        """
+        blocked = self._start_block_reason()
+        if blocked is not None:
             _LOGGER.info(
-                "Skipping room %s (%s/%s): presence sensor indicates someone is home",
-                room,
-                mode,
-                reason,
+                "Skipping room %s (%s/%s): blocked by %s", room, mode, reason, blocked
             )
-            return False
+            return blocked
+
+        if self._vacuum_is_busy():
+            _LOGGER.info(
+                "Skipping room %s (%s/%s): vacuum is busy", room, mode, reason
+            )
+            return START_BUSY
+
+        segment_id = self.rooms.get(room)
+        if segment_id is None:
+            _LOGGER.warning("Room %s is not configured for this vacuum", room)
+            return START_FAILED
+
+        # Reserve the vacuum before the first await so concurrent callers back off.
+        self._start_in_flight = True
+        try:
+            result = await self._async_dispatch_clean(room, mode, segment_id)
+        finally:
+            self._start_in_flight = False
+
+        if result != START_OK:
+            return result
 
         now = dt_util.now()
-        if not self._is_in_time_window(now):
-            _LOGGER.info(
-                "Skipping room %s (%s/%s): outside configured time window",
-                room,
-                mode,
-                reason,
-            )
-            return False
-
-        segment_id = self.rooms[room]
-
-        command_data = {
-            "entity_id": self.vacuum_entity_id,
-            "command": "clean_segment",
-            "params": {"segments": [segment_id]},
-        }
-
-        try:
-            await self.hass.services.async_call(
-                vacuum.DOMAIN,
-                vacuum.SERVICE_SEND_COMMAND,
-                command_data,
-                blocking=True,
-            )
-        except Exception as err:  # broad catch for integration-specific command variants
-            _LOGGER.debug(
-                "clean_segment with dict params failed for room %s (%s): %s",
-                room,
-                mode,
-                err,
-            )
-            try:
-                await self.hass.services.async_call(
-                    vacuum.DOMAIN,
-                    vacuum.SERVICE_SEND_COMMAND,
-                    {
-                        "entity_id": self.vacuum_entity_id,
-                        "command": "clean_segment",
-                        "params": [segment_id],
-                    },
-                    blocking=True,
-                )
-            except Exception as second_err:
-                _LOGGER.warning(
-                    "Segment cleaning failed for room %s (%s), "
-                    "falling back to full start: %s",
-                    room,
-                    mode,
-                    second_err,
-                )
-                try:
-                    await self.hass.services.async_call(
-                        vacuum.DOMAIN,
-                        vacuum.SERVICE_START,
-                        {"entity_id": self.vacuum_entity_id},
-                        blocking=True,
-                    )
-                except HomeAssistantError as start_err:
-                    _LOGGER.error(
-                        "Failed to start vacuum for room %s (%s): %s",
-                        room,
-                        mode,
-                        start_err,
-                    )
-                    return False
-
         task_key = _task_key(room, mode)
-        self._last_cleaned[task_key] = dt_util.now().isoformat()
+        self._pending_start = PendingStart(room=room, mode=mode, requested_at=now)
+        self._last_attempted[task_key] = now.isoformat()
         self._last_prompted.pop(task_key, None)
         self._scheduled.pop(task_key, None)
         self._cancel_scheduled_callbacks(task_key)
+        self._cancel_pending_timeout()
+        self._unsub_pending_timeout = async_call_later(
+            self.hass,
+            timedelta(minutes=START_CONFIRM_TIMEOUT_MINUTES),
+            self._async_pending_start_timeout,
+        )
         await self._async_save_state()
 
-        _LOGGER.info("Started %s for room %s (%s)", _mode_speech(mode), room, reason)
-        return True
+        _LOGGER.info(
+            "Requested %s for room %s (%s)", _mode_speech(mode), room, reason
+        )
+        return START_OK
+
+    async def _async_dispatch_clean(self, room: str, mode: str, segment_id: int) -> str:
+        """Send the clean command, trying integration-specific variants in turn."""
+        attempts: list[tuple[str, dict[str, Any]]] = [
+            (
+                vacuum.SERVICE_SEND_COMMAND,
+                {
+                    "entity_id": self.vacuum_entity_id,
+                    "command": "clean_segment",
+                    "params": {"segments": [segment_id]},
+                },
+            ),
+            (
+                vacuum.SERVICE_SEND_COMMAND,
+                {
+                    "entity_id": self.vacuum_entity_id,
+                    "command": "clean_segment",
+                    "params": [segment_id],
+                },
+            ),
+            (vacuum.SERVICE_START, {"entity_id": self.vacuum_entity_id}),
+        ]
+
+        for index, (service, data) in enumerate(attempts):
+            if index:
+                # Conditions may have changed while the previous call was awaited.
+                blocked = self._start_block_reason()
+                if blocked is not None:
+                    _LOGGER.info(
+                        "Not retrying start for room %s (%s): blocked by %s",
+                        room,
+                        mode,
+                        blocked,
+                    )
+                    return blocked
+            try:
+                await self.hass.services.async_call(
+                    vacuum.DOMAIN, service, data, blocking=True
+                )
+            except Exception as err:  # noqa: BLE001 - command variants differ per integration
+                _LOGGER.debug(
+                    "Start variant %s/%s failed for room %s (%s): %s",
+                    service,
+                    data.get("params"),
+                    room,
+                    mode,
+                    err,
+                )
+                if service == vacuum.SERVICE_START:
+                    _LOGGER.error(
+                        "Failed to start vacuum for room %s (%s): %s", room, mode, err
+                    )
+                elif index == 1:
+                    _LOGGER.warning(
+                        "Segment cleaning failed for room %s (%s), "
+                        "falling back to full start: %s",
+                        room,
+                        mode,
+                        err,
+                    )
+                continue
+            return START_OK
+
+        return START_FAILED
+
+    def _cancel_pending_timeout(self) -> None:
+        if self._unsub_pending_timeout is not None:
+            self._unsub_pending_timeout()
+            self._unsub_pending_timeout = None
+
+    @callback
+    def _async_pending_start_timeout(self, _now: datetime) -> None:
+        """Drop a start request the vacuum never acted on."""
+        self._unsub_pending_timeout = None
+        if self._pending_start is None or self._vacuum_was_active:
+            return
+        _LOGGER.warning(
+            "Vacuum did not start cleaning room %s (%s) within %s minutes; "
+            "not recording it as cleaned",
+            self._pending_start.room,
+            self._pending_start.mode,
+            START_CONFIRM_TIMEOUT_MINUTES,
+        )
+        self._pending_start = None
 
     async def _async_speak(self, message: str) -> None:
         """Send TTS via configured service and media player."""
-        if "." not in self.tts_service:
+        if not _is_valid_service(self.tts_service):
             _LOGGER.error("Invalid TTS service format: %s", self.tts_service)
             return
 
         domain, service = self.tts_service.split(".", 1)
 
-        service_data = {
-            "entity_id": self.media_player_entity_id,
-            "media_player_entity_id": self.media_player_entity_id,
-            "message": message,
-        }
+        if self.tts_service == TTS_SPEAK_SERVICE:
+            # tts.speak targets a TTS entity and plays on the given media player.
+            if not self.tts_entity_id:
+                _LOGGER.error(
+                    "tts.speak needs a TTS entity; configure one in the options"
+                )
+                return
+            service_data: dict[str, Any] = {
+                "entity_id": self.tts_entity_id,
+                "media_player_entity_id": self.media_player_entity_id,
+                "message": message,
+            }
+        else:
+            # Legacy <platform>_say services take the media player as entity_id.
+            service_data = {
+                "entity_id": self.media_player_entity_id,
+                "message": message,
+            }
 
         try:
             await self.hass.services.async_call(
@@ -745,7 +914,7 @@ class VacuumRoomSchedulerManager:
                 service_data,
                 blocking=True,
             )
-        except HomeAssistantError as err:
+        except (HomeAssistantError, vol.Invalid) as err:
             _LOGGER.error("Failed to send TTS message: %s", err)
 
     @callback
@@ -758,11 +927,15 @@ class VacuumRoomSchedulerManager:
         if entity_id == self.vacuum_entity_id:
             if isinstance(new_state, State):
                 self.hass.async_create_task(
-                    self._async_handle_vacuum_state_change(new_state, old_state)
+                    self._async_handle_vacuum_state_change(new_state)
                 )
             return
 
         if not entity_id.startswith("input_select.") or new_state is None:
+            return
+
+        # Attribute-only updates (e.g. edited options) must not replay a response.
+        if old_state is not None and old_state.state == new_state.state:
             return
 
         response_text = str(new_state.state)
@@ -778,14 +951,22 @@ class VacuumRoomSchedulerManager:
         if entry_id and entry_id != self.entry.entry_id:
             return
 
-        response = event.data.get(ATTR_RESPONSE)
+        try:
+            payload = EVENT_RESPONSE_SCHEMA(dict(event.data))
+        except vol.Invalid as err:
+            _LOGGER.warning("Ignoring invalid %s event: %s", EVENT_RESPONSE, err)
+            return
+
+        response = payload.get(ATTR_RESPONSE)
         if not response:
             return
 
-        room = event.data.get(ATTR_ROOM)
-        mode = event.data.get(ATTR_MODE)
         self.hass.async_create_task(
-            self.async_handle_response(response=str(response), room=room, mode=mode)
+            self.async_handle_response(
+                response=response,
+                room=payload.get(ATTR_ROOM),
+                mode=payload.get(ATTR_MODE),
+            )
         )
 
     async def _async_poll_vacuum_activity(self, _now: datetime | None = None) -> None:
@@ -793,51 +974,71 @@ class VacuumRoomSchedulerManager:
         state = self.hass.states.get(self.vacuum_entity_id)
         if state is None:
             return
-        await self._async_handle_vacuum_state_change(state, None)
+        await self._async_handle_vacuum_state_change(state)
 
-    async def _async_handle_vacuum_state_change(
-        self, new_state: State, old_state: State | None
-    ) -> None:
-        """Track external vacuum runs and update room timestamps when they end."""
-        new_active = _is_vacuum_active_state(new_state)
-        old_active = _is_vacuum_active_state(old_state) if old_state is not None else self._vacuum_was_active
-
-        new_signature = _vacuum_activity_signature(new_state)
-        if (
-            self._vacuum_last_seen_signature == new_signature
-            and new_active == old_active
-            and old_state is None
-        ):
+    async def _async_handle_vacuum_state_change(self, new_state: State) -> None:
+        """Track vacuum runs and update room timestamps when they finish."""
+        state_value = str(new_state.state).casefold()
+        if state_value in {STATE_UNAVAILABLE, STATE_UNKNOWN}:
+            # Lost telemetry says nothing about the run; wait for a real state.
             return
+
+        new_active = _is_vacuum_active_state(new_state)
+        was_active = self._vacuum_was_active
+        new_signature = _vacuum_activity_signature(new_state)
+        if self._vacuum_last_seen_signature == new_signature and new_active == was_active:
+            return
+        self._vacuum_last_seen_signature = new_signature
 
         if new_active:
-            active_pairs = self._active_room_modes_from_state(new_state)
-            self._vacuum_active_room_modes = active_pairs
+            # Accumulate: integrations reporting one current_segment at a time
+            # (or none while returning) must not erase rooms seen earlier.
             self._vacuum_was_active = True
-            self._vacuum_last_seen_signature = new_signature
+            self._vacuum_active_room_modes |= self._active_room_modes_from_state(new_state)
+            self._vacuum_run_modes |= _extract_active_modes(new_state)
             return
 
-        if old_active and self._vacuum_active_room_modes:
-            updated = False
-            now = dt_util.now().isoformat()
-            for room, mode in self._vacuum_active_room_modes:
-                if room not in self.rooms:
-                    continue
-                self._last_cleaned[_task_key(room, mode)] = now
-                updated = True
-
-            self._vacuum_active_room_modes = set()
-            self._vacuum_was_active = False
-            self._vacuum_last_seen_signature = new_signature
-
-            if updated:
-                await self._async_save_state()
+        if not was_active:
             return
 
-        if old_active:
-            self._vacuum_active_room_modes = set()
-            self._vacuum_was_active = False
-            self._vacuum_last_seen_signature = new_signature
+        observed = self._vacuum_active_room_modes
+        run_modes = self._vacuum_run_modes
+        pending = self._pending_start
+        self._vacuum_active_room_modes = set()
+        self._vacuum_run_modes = set()
+        self._vacuum_was_active = False
+        self._pending_start = None
+        self._cancel_pending_timeout()
+
+        if state_value == VACUUM_STATE_ERROR:
+            _LOGGER.warning(
+                "Vacuum run ended in an error state; not recording rooms as cleaned"
+            )
+            return
+
+        credited = {(room, mode) for room, mode in observed if room in self.rooms}
+        if pending is not None and pending.room in self.rooms:
+            if run_modes and pending.mode not in run_modes:
+                _LOGGER.warning(
+                    "Requested %s for room %s, but the vacuum reported %s; "
+                    "not recording %s",
+                    _mode_speech(pending.mode),
+                    pending.room,
+                    ", ".join(sorted(_mode_speech(mode) for mode in run_modes)),
+                    _mode_speech(pending.mode),
+                )
+            else:
+                credited.add((pending.room, pending.mode))
+
+        if not credited:
+            return
+
+        now = dt_util.now().isoformat()
+        for room, mode in credited:
+            task_key = _task_key(room, mode)
+            self._last_cleaned[task_key] = now
+            self._last_attempted.pop(task_key, None)
+        await self._async_save_state()
 
     def _active_room_modes_from_state(self, state: State) -> set[tuple[str, str]]:
         """Resolve active room/mode pairs from a vacuum state."""
@@ -861,6 +1062,8 @@ class VacuumRoomSchedulerManager:
         """Create reminder + start callbacks for one room/mode schedule."""
         task_key = _task_key(room, mode)
         self._cancel_scheduled_callbacks(task_key)
+        # Identifies this schedule so a stale callback cannot run a newer one.
+        expected = self._scheduled.get(task_key)
 
         unsubs: list[Callable[[], None]] = []
 
@@ -877,7 +1080,9 @@ class VacuumRoomSchedulerManager:
 
         @callback
         def _async_start(_point_in_time: datetime) -> None:
-            self.hass.async_create_task(self._async_handle_scheduled_start(room, mode))
+            self.hass.async_create_task(
+                self._async_handle_scheduled_start(room, mode, expected)
+            )
 
         unsubs.append(async_track_point_in_time(self.hass, _async_start, when))
 
@@ -922,7 +1127,7 @@ class VacuumRoomSchedulerManager:
 
     def _resolve_room_name(self, room: str | None) -> str | None:
         """Resolve canonical room name from direct input."""
-        if room is None:
+        if not isinstance(room, str):
             return None
         for candidate in self.rooms:
             if candidate.casefold() == room.casefold():
@@ -1134,11 +1339,13 @@ def _extract_active_modes(state: State) -> set[str]:
     return set()
 
 
-def _vacuum_activity_signature(state: State) -> tuple[bool, tuple[int, ...], str | None]:
+def _vacuum_activity_signature(
+    state: State,
+) -> tuple[bool, tuple[int, ...], tuple[str, ...]]:
     """Build a compact signature for vacuum activity polling."""
     segment_ids = tuple(sorted(_extract_active_segment_ids(state)))
-    mode_text = str(state.attributes.get("cleaning_mode", "")).strip() or None
-    return _is_vacuum_active_state(state), segment_ids, mode_text
+    modes = tuple(sorted(_extract_active_modes(state)))
+    return _is_vacuum_active_state(state), segment_ids, modes
 
 
 def _task_key(room: str, mode: str) -> str:
@@ -1218,13 +1425,28 @@ def _parse_response_text(response: str) -> str | timedelta | None:
 
     hour_match = HOURS_RE.search(normalized)
     if hour_match:
-        return timedelta(hours=max(1, int(hour_match.group(1))))
+        hours = _bounded_int(hour_match.group(1), MAX_RESPONSE_DELAY_HOURS)
+        return timedelta(hours=max(1, hours)) if hours is not None else None
 
     day_match = DAYS_RE.search(normalized)
     if day_match:
-        return timedelta(days=max(1, int(day_match.group(1))))
+        days = _bounded_int(day_match.group(1), MAX_RESPONSE_DELAY_DAYS)
+        return timedelta(days=max(1, days)) if days is not None else None
 
     return None
+
+
+def _bounded_int(digits: str, maximum: int) -> int | None:
+    """Parse a digit string, rejecting values above maximum."""
+    if len(digits) > len(str(maximum)):
+        return None
+    value = int(digits)
+    return value if value <= maximum else None
+
+
+def _is_valid_service(value: Any) -> bool:
+    """Return True for a Home Assistant service id such as tts.speak."""
+    return isinstance(value, str) and valid_entity_id(value)
 
 
 def _parse_time(value: Any, default_value: str) -> time:
