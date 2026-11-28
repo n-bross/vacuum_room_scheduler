@@ -8,13 +8,19 @@ Usage:
 
 Optional:
   --state-file /path/to/exported_state.json
+  --token <long-lived access token>   (or env HA_TOKEN) to read the live state
+  --api-url https://ha.example:8123   (default http://127.0.0.1:8123)
 
 The script reads:
   - .storage/core.area_registry
   - .storage/core.floor_registry
   - .storage/core.entity_registry
   - .storage/core.device_registry
-  - .storage/core.restore_state or an explicit --state-file
+  - the vacuum state from --state-file, else the live API (only when a token
+    is given explicitly), else .storage/core.restore_state
+
+Stored sessions in .storage/auth are never used. The live API requires HTTPS
+unless the URL points at this machine (loopback).
 
 It prints:
   - the vacuum area/floor
@@ -26,12 +32,26 @@ It prints:
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
+import math
+import os
+import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+
+PREFERRED_MAPPING_KEYS = ("room_mapping", "rooms", "segments", "segment_map", "room_map")
+MAPPING_KEY_HINTS = ("room", "segment", "map")
+
+
+def is_room_mapping_attribute(key: Any) -> bool:
+    name = str(key).casefold()
+    return any(hint in name for hint in MAPPING_KEY_HINTS)
 
 
 @dataclass
@@ -51,15 +71,31 @@ def main() -> int:
     entity_registry = load_storage_json(storage / "core.entity_registry")
     device_registry = load_storage_json(storage / "core.device_registry")
     vacuum_entity = args.vacuum
-    state_source, source_label = load_state_source(
-        args.state_file, storage / "core.restore_state"
-    )
+    token = args.token or os.environ.get("HA_TOKEN")
 
-    if not args.state_file:
-        live_state, live_label = load_live_state(storage / "auth", args.api_url, vacuum_entity)
-        if live_state is not None:
-            state_source = live_state
-            source_label = live_label
+    if args.state_file:
+        state_path = Path(args.state_file)
+        if not state_path.is_file():
+            print(f"ERROR: --state-file not found: {state_path}", file=sys.stderr)
+            return 2
+        state_source: Any = load_storage_json(state_path)
+        source_label = f"file:{state_path}"
+    else:
+        restore_path = storage / "core.restore_state"
+        state_source = load_storage_json(restore_path)
+        source_label = f"storage:{restore_path}"
+        if token:
+            if not is_allowed_api_url(args.api_url):
+                print(
+                    "ERROR: --api-url must use https:// unless it points at "
+                    "localhost/loopback.",
+                    file=sys.stderr,
+                )
+                return 2
+            live_state = load_live_state(args.api_url, token, vacuum_entity)
+            if live_state is not None:
+                state_source = live_state
+                source_label = f"api:{args.api_url}"
 
     area_entries = parse_area_registry(area_registry)
     floor_names = parse_floor_registry(floor_registry)
@@ -158,6 +194,10 @@ def parse_args() -> argparse.Namespace:
         help="Home Assistant base URL for the live API",
     )
     parser.add_argument(
+        "--token",
+        help="Long-lived access token for the live API (default: env HA_TOKEN)",
+    )
+    parser.add_argument(
         "--state-file",
         help="Optional JSON file with state export for testing",
     )
@@ -169,18 +209,6 @@ def load_storage_json(path: Path) -> dict[str, Any]:
         return {}
     with path.open("r", encoding="utf-8") as handle:
         return json.load(handle)
-
-
-def load_state_source(
-    explicit_state_file: str | None, fallback_path: Path
-) -> tuple[dict[str, Any], str]:
-    if explicit_state_file:
-        path = Path(explicit_state_file)
-        if path.exists():
-            return load_storage_json(path), f"file:{path}"
-
-    fallback = load_storage_json(fallback_path)
-    return fallback, f"storage:{fallback_path}"
 
 
 def parse_area_registry(data: dict[str, Any]) -> dict[str, AreaEntry]:
@@ -266,8 +294,14 @@ def find_state(state_source: Any, entity_id: str) -> dict[str, Any] | None:
 
     if isinstance(data, list):
         for item in data:
-            if isinstance(item, dict) and item.get("entity_id") == entity_id:
+            if not isinstance(item, dict):
+                continue
+            if item.get("entity_id") == entity_id:
                 return item
+            # core.restore_state: [{"state": {"entity_id": ..., ...}, ...}]
+            nested = item.get("state")
+            if isinstance(nested, dict) and nested.get("entity_id") == entity_id:
+                return nested
 
     for key in ("states", "state"):
         candidate = data.get(key) if isinstance(data, dict) else None
@@ -284,13 +318,17 @@ def discover_room_segments(vacuum_state: dict[str, Any]) -> dict[str, int]:
     if not isinstance(attrs, dict):
         return {}
 
-    for key in ("room_mapping", "rooms", "segments", "segment_map", "room_map"):
+    for key in PREFERRED_MAPPING_KEYS:
         value = attrs.get(key)
         mapping = coerce_room_mapping(value)
         if mapping:
             return mapping
 
-    for value in attrs.values():
+    # Only scan attributes whose name suggests a room map, so unrelated numeric
+    # dicts (consumables, statistics) are not reported as rooms.
+    for key, value in attrs.items():
+        if key in PREFERRED_MAPPING_KEYS or not is_room_mapping_attribute(key):
+            continue
         mapping = coerce_room_mapping(value)
         if mapping:
             return mapping
@@ -347,7 +385,12 @@ def is_mapping_candidate(raw_mapping: dict[Any, Any]) -> bool:
         "selected_map_id",
         "selected_map_index",
     }
-    if not any(as_segment_id(value) is not None for value in raw_mapping.values()):
+    # Accept name -> id as well as id -> name maps such as {"16": "Kitchen"}.
+    if not any(
+        (as_room_name(key) is not None and as_segment_id(value) is not None)
+        or (as_segment_id(key) is not None and as_room_name(value) is not None)
+        for key, value in raw_mapping.items()
+    ):
         return False
     for key in raw_mapping.keys():
         if str(key).strip().casefold() in metadata_keys:
@@ -355,60 +398,63 @@ def is_mapping_candidate(raw_mapping: dict[Any, Any]) -> bool:
     return True
 
 
-def load_live_state(auth_path: Path, api_url: str, entity_id: str) -> tuple[dict[str, Any] | None, str]:
-    auth = load_storage_json(auth_path)
-    refresh_tokens = auth.get("data", {}).get("refresh_tokens", [])
-    refresh_token = None
-    client_id = None
-    for token in refresh_tokens:
-        if not isinstance(token, dict):
-            continue
-        if token.get("token_type") != "normal":
-            continue
-        refresh_token = token.get("token")
-        client_id = token.get("client_id")
-        if refresh_token and client_id:
-            break
-
-    if not refresh_token or not client_id:
-        return None, f"storage:{auth_path.parent / 'core.restore_state'}"
-
-    access_token = exchange_refresh_token(api_url, refresh_token, client_id)
-    if not access_token:
-        return None, f"storage:{auth_path.parent / 'core.restore_state'}"
-
-    url = f"{api_url.rstrip('/')}/api/states/{entity_id}" if entity_id else None
-    if url is None:
-        return None, "api:unknown"
-
-    request = urllib.request.Request(url, headers={"Authorization": f"Bearer {access_token}"})
+def is_allowed_api_url(api_url: str) -> bool:
+    """Allow HTTPS anywhere, plain HTTP only for loopback hosts."""
+    parsed = urllib.parse.urlparse(api_url)
+    if parsed.scheme == "https" and parsed.hostname:
+        return True
+    if parsed.scheme != "http" or not parsed.hostname:
+        return False
+    if parsed.hostname == "localhost":
+        return True
     try:
-        with urllib.request.urlopen(request, timeout=10) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-            return payload, f"api:{api_url}"
-    except Exception:
-        return None, f"storage:{auth_path.parent / 'core.restore_state'}"
+        return ipaddress.ip_address(parsed.hostname).is_loopback
+    except ValueError:
+        return False
 
 
-def exchange_refresh_token(api_url: str, refresh_token: str, client_id: str) -> str | None:
-    data = urllib.parse.urlencode(
-        {
-            "grant_type": "refresh_token",
-            "refresh_token": refresh_token,
-            "client_id": client_id,
-        }
-    ).encode("utf-8")
-    request = urllib.request.Request(
-        f"{api_url.rstrip('/')}/auth/token",
-        data=data,
-        headers={"Content-Type": "application/x-www-form-urlencoded"},
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=10) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-            return payload.get("access_token")
-    except Exception:
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects so the bearer token never leaves the configured server."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102
         return None
+
+
+def load_live_state(api_url: str, token: str, entity_id: str) -> dict[str, Any] | None:
+    """Fetch the entity state from the live API, or None with a diagnostic."""
+    quoted_entity = urllib.parse.quote(entity_id, safe=".")
+    url = f"{api_url.rstrip('/')}/api/states/{quoted_entity}"
+    request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+    opener = urllib.request.build_opener(_NoRedirectHandler)
+
+    def fail(reason: str) -> None:
+        print(
+            f"WARNING: live API lookup failed ({reason}); using saved state.",
+            file=sys.stderr,
+        )
+
+    try:
+        with opener.open(request, timeout=10) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as err:
+        if 300 <= err.code < 400:
+            fail(f"HTTP {err.code} redirect refused")
+        elif err.code in (401, 403):
+            fail(f"HTTP {err.code}, check the access token")
+        else:
+            fail(f"HTTP {err.code}")
+        return None
+    except (urllib.error.URLError, TimeoutError, OSError) as err:
+        fail(f"connection error: {getattr(err, 'reason', err)}")
+        return None
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        fail("response was not valid JSON")
+        return None
+
+    if not isinstance(payload, dict) or payload.get("entity_id") != entity_id:
+        fail("unexpected response shape")
+        return None
+    return payload
 
 
 def mapping_from_dict(raw_mapping: dict[Any, Any]) -> dict[str, int]:
@@ -492,11 +538,21 @@ def as_room_name(value: Any) -> str | None:
 
 
 def as_segment_id(value: Any) -> int | None:
+    """Return a non-negative integer segment id, rejecting fractions and junk."""
     if isinstance(value, bool):
         return None
-    try:
+    if isinstance(value, int):
+        segment_id = value
+    elif isinstance(value, float):
+        if not math.isfinite(value) or not value.is_integer():
+            return None
         segment_id = int(value)
-    except (TypeError, ValueError):
+    elif isinstance(value, str):
+        cleaned = value.strip()
+        if not (cleaned.isascii() and cleaned.isdigit()):
+            return None
+        segment_id = int(cleaned)
+    else:
         return None
     if segment_id < 0:
         return None

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 import logging
+import math
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -12,6 +13,24 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
 _LOGGER = logging.getLogger(__name__)
+
+# Attributes always checked first for a room mapping.
+PREFERRED_MAPPING_KEYS = (
+    "room_mapping",
+    "rooms",
+    "segments",
+    "segment_map",
+    "room_map",
+)
+# The fallback scan only looks at attributes whose name suggests a room map, so
+# unrelated numeric dicts (consumables, statistics) are not taken for rooms.
+MAPPING_KEY_HINTS = ("room", "segment", "map")
+
+
+def is_room_mapping_attribute(key: Any) -> bool:
+    """Return True if an attribute name suggests it holds a room mapping."""
+    name = str(key).casefold()
+    return any(hint in name for hint in MAPPING_KEY_HINTS)
 
 
 def discover_floor_area_names(
@@ -87,15 +106,8 @@ def discover_vacuum_segment_map(hass: HomeAssistant, vacuum_entity_id: str) -> d
         return {}
 
     attrs = dict(state.attributes)
-    preferred_keys = (
-        "room_mapping",
-        "rooms",
-        "segments",
-        "segment_map",
-        "room_map",
-    )
 
-    for key in preferred_keys:
+    for key in PREFERRED_MAPPING_KEYS:
         if key not in attrs:
             continue
         mapping = _coerce_room_mapping(attrs[key])
@@ -108,7 +120,9 @@ def discover_vacuum_segment_map(hass: HomeAssistant, vacuum_entity_id: str) -> d
             )
             return mapping
 
-    for value in attrs.values():
+    for key, value in attrs.items():
+        if key in PREFERRED_MAPPING_KEYS or not is_room_mapping_attribute(key):
+            continue
         mapping = _coerce_room_mapping(value)
         if mapping:
             _LOGGER.debug(
@@ -295,7 +309,12 @@ def _is_mapping_candidate(raw_mapping: Mapping[Any, Any]) -> bool:
         "selected_map_index",
     }
 
-    if not any(_as_segment_id(value) is not None for value in raw_mapping.values()):
+    # Accept name -> id as well as id -> name maps such as {"16": "Kitchen"}.
+    if not any(
+        (_as_room_name(key) is not None and _as_segment_id(value) is not None)
+        or (_as_segment_id(key) is not None and _as_room_name(value) is not None)
+        for key, value in raw_mapping.items()
+    ):
         return False
 
     for key in raw_mapping.keys():
@@ -396,11 +415,21 @@ def _as_room_name(value: Any) -> str | None:
 
 
 def _as_segment_id(value: Any) -> int | None:
+    """Return a non-negative integer segment id, rejecting fractions and junk."""
     if isinstance(value, bool):
         return None
-    try:
+    if isinstance(value, int):
+        segment_id = value
+    elif isinstance(value, float):
+        if not math.isfinite(value) or not value.is_integer():
+            return None
         segment_id = int(value)
-    except (TypeError, ValueError):
+    elif isinstance(value, str):
+        cleaned = value.strip()
+        if not (cleaned.isascii() and cleaned.isdigit()):
+            return None
+        segment_id = int(cleaned)
+    else:
         return None
     if segment_id < 0:
         return None
