@@ -16,6 +16,7 @@ from .const import (
     CONF_MAX_DAYS,
     CONF_MEDIA_PLAYER_ENTITY_ID,
     CONF_MOP_INTERVAL_DAYS,
+    CONF_NOTIFY_SERVICE,
     CONF_PROMPT_COOLDOWN_HOURS,
     CONF_PRESENCE_ENTITY_ID,
     CONF_ROOM_NAME,
@@ -65,6 +66,9 @@ def _validate_base_input(user_input: dict[str, Any]) -> str | None:
         return "invalid_tts_service"
     if tts_service == TTS_SPEAK_SERVICE and not user_input.get(CONF_TTS_ENTITY_ID):
         return "tts_entity_required"
+    notify_service = str(user_input.get(CONF_NOTIFY_SERVICE) or "").strip()
+    if notify_service and not valid_entity_id(notify_service):
+        return "invalid_notify_service"
     return None
 
 
@@ -378,6 +382,7 @@ class VacuumRoomSchedulerOptionsFlow(_RoomStepsMixin, config_entries.OptionsFlow
             CONF_PRESENCE_ENTITY_ID: merged_data.get(CONF_PRESENCE_ENTITY_ID, ""),
             CONF_TTS_SERVICE: merged_data.get(CONF_TTS_SERVICE, ""),
             CONF_TTS_ENTITY_ID: merged_data.get(CONF_TTS_ENTITY_ID, ""),
+            CONF_NOTIFY_SERVICE: merged_data.get(CONF_NOTIFY_SERVICE, ""),
             CONF_MEDIA_PLAYER_ENTITY_ID: merged_data.get(CONF_MEDIA_PLAYER_ENTITY_ID, ""),
             CONF_MAX_DAYS: int(merged_data.get(CONF_MAX_DAYS, DEFAULT_MAX_DAYS)),
             CONF_VACUUM_INTERVAL_DAYS: int(
@@ -418,7 +423,11 @@ class VacuumRoomSchedulerOptionsFlow(_RoomStepsMixin, config_entries.OptionsFlow
                 previous_vacuum = self._base_data.get(CONF_VACUUM_ENTITY_ID)
                 # A cleared optional field is absent; store it explicitly so it
                 # overrides a value from the original entry data.
-                self._base_data = {CONF_TTS_ENTITY_ID: "", **user_input}
+                self._base_data = {
+                    CONF_TTS_ENTITY_ID: "",
+                    CONF_NOTIFY_SERVICE: "",
+                    **user_input,
+                }
                 vacuum_changed = (
                     self._base_data[CONF_VACUUM_ENTITY_ID] != previous_vacuum
                 )
@@ -485,6 +494,12 @@ def _build_base_schema(defaults: dict[str, Any]) -> vol.Schema:
             ): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain="media_player")
             ),
+            vol.Optional(
+                CONF_NOTIFY_SERVICE,
+                description={
+                    "suggested_value": defaults.get(CONF_NOTIFY_SERVICE) or None
+                },
+            ): selector.TextSelector(selector.TextSelectorConfig()),
             vol.Required(
                 CONF_VACUUM_INTERVAL_DAYS,
                 default=int(

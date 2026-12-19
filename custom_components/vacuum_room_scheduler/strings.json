@@ -10,7 +10,8 @@
       "duplicate_room": "This room already exists in the list.",
       "tts_entity_required": "tts.speak needs a TTS entity. Select one or use a legacy service such as tts.google_translate_say.",
       "invalid_room_name": "Enter a room name.",
-      "duplicate_area_mapping": "This area is already mapped to another room."
+      "duplicate_area_mapping": "This area is already mapped to another room.",
+      "invalid_notify_service": "Use a full service id such as notify.mobile_app_phone, or leave it empty."
     },
     "step": {
       "user": {
@@ -22,6 +23,7 @@
           "tts_service": "TTS service",
           "tts_entity_id": "TTS entity (required for tts.speak)",
           "media_player_entity_id": "Media player entity",
+          "notify_service": "Notify service for failures (optional, e.g. notify.mobile_app_phone)",
           "vacuum_interval_days": "Vacuum interval in days",
           "mop_interval_days": "Mop interval in days",
           "prompt_cooldown_hours": "Prompt cooldown in hours",
@@ -65,7 +67,8 @@
       "duplicate_room": "This room already exists in the list.",
       "tts_entity_required": "tts.speak needs a TTS entity. Select one or use a legacy service such as tts.google_translate_say.",
       "invalid_room_name": "Enter a room name.",
-      "duplicate_area_mapping": "This area is already mapped to another room."
+      "duplicate_area_mapping": "This area is already mapped to another room.",
+      "invalid_notify_service": "Use a full service id such as notify.mobile_app_phone, or leave it empty."
     },
     "step": {
       "user": {
@@ -77,6 +80,7 @@
           "tts_service": "TTS service",
           "tts_entity_id": "TTS entity (required for tts.speak)",
           "media_player_entity_id": "Media player entity",
+          "notify_service": "Notify service for failures (optional, e.g. notify.mobile_app_phone)",
           "vacuum_interval_days": "Vacuum interval in days",
           "mop_interval_days": "Mop interval in days",
           "prompt_cooldown_hours": "Prompt cooldown in hours",
@@ -109,6 +113,66 @@
         "description": "{discovery_message}\n\nVacuum room: {room}\n\nPick the matching Home Assistant area. Rooms kept without an area are only scheduled if their name matches an area on the vacuum's floor.",
         "data": {
           "area_id": "Area"
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "status": {
+        "name": "Status",
+        "state": {
+          "off": "Automation off",
+          "cleaning": "Cleaning",
+          "idle": "All clean",
+          "waiting_presence": "Due, waiting until nobody is home",
+          "waiting_window": "Due, waiting for the time window",
+          "due": "Due, starting soon",
+          "waiting_answer": "Due, waiting for your answer"
+        }
+      }
+    },
+    "switch": {
+      "automation": {
+        "name": "Automation"
+      },
+      "vacation_mode": {
+        "name": "Vacation mode"
+      }
+    },
+    "select": {
+      "vacuum_interval": {
+        "name": "{room} vacuum",
+        "state": {
+          "default": "Default (from settings)",
+          "1": "Every day",
+          "2": "Every 2 days",
+          "3": "Every 3 days",
+          "5": "Every 5 days",
+          "7": "Every week",
+          "14": "Every 2 weeks",
+          "never": "Never"
+        }
+      },
+      "mop_interval": {
+        "name": "{room} mop",
+        "state": {
+          "default": "Default (from settings)",
+          "1": "Every day",
+          "2": "Every 2 days",
+          "3": "Every 3 days",
+          "5": "Every 5 days",
+          "7": "Every week",
+          "14": "Every 2 weeks",
+          "never": "Never"
+        }
+      },
+      "when_home": {
+        "name": "{room}: when someone is home",
+        "state": {
+          "ask": "Ask on the phone",
+          "wait": "Wait until nobody is home",
+          "clean": "Clean anyway"
         }
       }
     }

@@ -21,6 +21,25 @@ Home Assistant custom integration (`vacuum_room_scheduler`) that tracks room cle
 - Sends a reminder TTS about 10 minutes before a scheduled clean
 - Supports preferred cleaning time window (for example 09:00-17:00)
 
+### Controls (English)
+
+The integration device gets these entities, so everything can be changed with one tap:
+
+- `switch.…_automation`: turns automatic cleaning on/off. Off also drops pending schedules and stops prompts; finished runs are still recorded.
+- `switch.…_vacation_mode`: every interval ×3 (at least 7 days), no TTS prompts.
+- `select.…_<room>_when_someone_is_home`: per room what happens when the room is due while someone is home:
+  - **Ask on the phone** (default): sends a notification with "Yes, now" / "No" buttons (Home Assistant companion app, needs the notify service below). "Yes" starts the room right away, "No" leaves it until the next question (after the prompt cooldown) or until nobody is home. Without a notify service it asks by voice (TTS) as before.
+  - **Wait until nobody is home**: no question, cleans once everybody has left.
+  - **Clean anyway**: cleans even while someone is home.
+
+  When nobody is home, due rooms are always cleaned automatically (within the time window). Questions are only sent within the time window and only when the room is overdue by its interval; an open question disappears from the phone once the room gets cleaned.
+- `select.…_<room>_vacuum` / `select.…_<room>_mop`: per room how often: default (from settings), every day, every 2/3/5 days, every week, every 2 weeks, never.
+- `sensor.…_status`: what is happening right now (automation off, cleaning, all clean, due and waiting for your answer, due but waiting for nobody home, due but waiting for the time window, due). Attributes list due rooms and the last failure.
+
+### Failure notifications (English)
+
+When the vacuum rejects a start, does not start within 15 minutes, ends a run in an error state, or cleans with the wrong mode, the integration creates a persistent notification and, if configured, calls the optional notify service (for example `notify.mobile_app_phone`). Each kind of failure is sent at most once every 6 hours.
+
 ## Installation via HACS (English)
 
 1. Open HACS in Home Assistant.
@@ -101,6 +120,25 @@ event_data:
   - `in 3 Tagen`
 - Sendet etwa 10 Minuten vor geplanter Reinigung eine TTS-Erinnerung
 - Unterstützt ein bevorzugtes Zeitfenster (z. B. 09:00-17:00)
+
+### Bedienung (Deutsch)
+
+Das Gerät der Integration bekommt diese Entitäten, alles lässt sich per Knopfdruck ändern:
+
+- **Automatik** (Schalter): automatisches Reinigen an/aus. Aus verwirft auch geplante Termine und stoppt Nachfragen; fertige Läufe werden weiter erfasst.
+- **Urlaubsmodus** (Schalter): jedes Intervall ×3 (mindestens 7 Tage), keine TTS-Nachfragen.
+- **<Raum>: wenn jemand zu Hause ist** (Auswahl): pro Raum, was passiert, wenn der Raum fällig ist und jemand zu Hause ist:
+  - **Auf dem Handy nachfragen** (Standard): schickt eine Nachricht mit den Knöpfen „Ja, jetzt“ / „Nein“ (Home-Assistant-App, braucht den Benachrichtigungs-Dienst unten). „Ja“ startet den Raum sofort, „Nein“ lässt ihn bis zur nächsten Nachfrage (nach der eingestellten Wartezeit) oder bis niemand mehr zu Hause ist. Ohne Benachrichtigungs-Dienst wird wie bisher per Sprachansage gefragt.
+  - **Warten, bis niemand da ist**: keine Nachfrage, gereinigt wird, sobald alle weg sind.
+  - **Trotzdem reinigen**: reinigt auch, wenn jemand zu Hause ist.
+
+  Wenn niemand zu Hause ist, werden fällige Räume immer automatisch gereinigt (im Zeitfenster). Nachfragen kommen nur im Zeitfenster und nur, wenn der Raum sein Intervall überschritten hat; eine offene Nachfrage verschwindet vom Handy, sobald der Raum gereinigt wird.
+- **<Raum> saugen** / **<Raum> wischen** (Auswahl): pro Raum wie oft: Standard (aus den Einstellungen), jeden Tag, alle 2/3/5 Tage, jede Woche, alle 2 Wochen, nie.
+- **Status** (Sensor): was gerade passiert (Automatik aus, reinigt, alles sauber, fällig und wartet auf deine Antwort, fällig aber wartet bis niemand zu Hause ist, fällig aber wartet auf das Zeitfenster, fällig). Die Attribute zeigen fällige Räume und den letzten Fehler.
+
+### Benachrichtigung bei Fehlern (Deutsch)
+
+Wenn der Saugroboter einen Start ablehnt, nicht innerhalb von 15 Minuten losfährt, einen Lauf mit Fehler beendet oder im falschen Modus reinigt, erstellt die Integration eine Home-Assistant-Benachrichtigung und ruft, falls eingetragen, den optionalen Benachrichtigungs-Dienst auf (z. B. `notify.mobile_app_handy`). Jede Fehlerart wird höchstens alle 6 Stunden gemeldet.
 
 ## Installation über HACS (Deutsch)
 

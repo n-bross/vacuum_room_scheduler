@@ -19,6 +19,7 @@ CONF_MOP_INTERVAL_DAYS = "mop_interval_days"
 CONF_PROMPT_COOLDOWN_HOURS = "prompt_cooldown_hours"
 CONF_WINDOW_START = "window_start"
 CONF_WINDOW_END = "window_end"
+CONF_NOTIFY_SERVICE = "notify_service"
 
 DEFAULT_MAX_DAYS = 7
 DEFAULT_VACUUM_INTERVAL_DAYS = 1
@@ -37,6 +38,33 @@ MAX_RESPONSE_DELAY_HOURS = 168
 MAX_RESPONSE_DELAY_DAYS = 365
 
 TTS_SPEAK_SERVICE = "tts.speak"
+
+PLATFORMS = ["sensor", "switch", "select"]
+
+# Per-room interval choices offered by the select entities (days). "default"
+# follows the global interval from the options, "never" excludes the room.
+INTERVAL_DEFAULT = "default"
+INTERVAL_NEVER = "never"
+INTERVAL_CHOICES = (1, 2, 3, 5, 7, 14)
+INTERVAL_OPTIONS = [INTERVAL_DEFAULT, *(str(days) for days in INTERVAL_CHOICES), INTERVAL_NEVER]
+
+# What to do with a due room while someone is home (per-room select).
+WHEN_HOME_ASK = "ask"
+WHEN_HOME_WAIT = "wait"
+WHEN_HOME_CLEAN = "clean"
+WHEN_HOME_OPTIONS = [WHEN_HOME_ASK, WHEN_HOME_WAIT, WHEN_HOME_CLEAN]
+
+# Companion-app notification actions: <prefix><token>.
+EVENT_NOTIFICATION_ACTION = "mobile_app_notification_action"
+ACTION_ALLOW_PREFIX = "VRS_ALLOW_"
+ACTION_DENY_PREFIX = "VRS_DENY_"
+
+# Vacation mode stretches every interval by this factor, to at least the minimum.
+VACATION_INTERVAL_FACTOR = 3
+VACATION_MIN_INTERVAL_DAYS = 7
+
+# The same failure is reported at most once in this period.
+FAILURE_NOTIFY_COOLDOWN_HOURS = 6
 
 STORAGE_VERSION = 1
 
