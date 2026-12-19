@@ -141,30 +141,13 @@
       }
     },
     "select": {
-      "vacuum_interval": {
-        "name": "{room} saugen",
+      "room_mode": {
+        "name": "{room} Reinigung",
         "state": {
-          "default": "Standard (aus den Einstellungen)",
-          "1": "Jeden Tag",
-          "2": "Alle 2 Tage",
-          "3": "Alle 3 Tage",
-          "5": "Alle 5 Tage",
-          "7": "Jede Woche",
-          "14": "Alle 2 Wochen",
-          "never": "Nie"
-        }
-      },
-      "mop_interval": {
-        "name": "{room} wischen",
-        "state": {
-          "default": "Standard (aus den Einstellungen)",
-          "1": "Jeden Tag",
-          "2": "Alle 2 Tage",
-          "3": "Alle 3 Tage",
-          "5": "Alle 5 Tage",
-          "7": "Jede Woche",
-          "14": "Alle 2 Wochen",
-          "never": "Nie"
+          "both": "Saugen und Wischen",
+          "vacuum": "Nur saugen",
+          "mop": "Nur wischen",
+          "off": "Aus"
         }
       },
       "when_home": {
@@ -179,6 +162,11 @@
     "button": {
       "sync_rooms": {
         "name": "Räume synchronisieren"
+      }
+    },
+    "number": {
+      "room_interval": {
+        "name": "{room} Intervall"
       }
     }
   },

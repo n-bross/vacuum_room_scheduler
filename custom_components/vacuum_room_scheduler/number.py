@@ -1,0 +1,70 @@
+"""Per-room interval numbers for Vacuum Room Scheduler."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from homeassistant.components.number import NumberEntity, NumberMode
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import UnitOfTime
+from homeassistant.core import HomeAssistant
+
+from . import VacuumRoomSchedulerManager
+from .const import (
+    DATA_MANAGERS,
+    DOMAIN,
+    ROOM_INTERVAL_MAX_DAYS,
+    ROOM_INTERVAL_MIN_DAYS,
+)
+from .entity import VacuumRoomSchedulerEntity
+
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    async_add_entities,
+) -> None:
+    """Set up one interval number per room."""
+    manager = hass.data[DOMAIN][DATA_MANAGERS].get(entry.entry_id)
+    if manager is None:
+        return
+    async_add_entities(RoomIntervalNumber(manager, room) for room in manager.rooms)
+
+
+class RoomIntervalNumber(VacuumRoomSchedulerEntity, NumberEntity):
+    """Every how many days a room is cleaned (vacuum and mop together)."""
+
+    _attr_translation_key = "room_interval"
+    _attr_icon = "mdi:calendar-sync"
+    _attr_mode = NumberMode.BOX
+    _attr_native_min_value = ROOM_INTERVAL_MIN_DAYS
+    _attr_native_max_value = ROOM_INTERVAL_MAX_DAYS
+    _attr_native_step = 1
+    _attr_native_unit_of_measurement = UnitOfTime.DAYS
+
+    def __init__(self, manager: VacuumRoomSchedulerManager, room: str) -> None:
+        """Initialize the number."""
+        super().__init__(manager, f"{room}_room_interval")
+        self._room = room
+        self._attr_translation_placeholders = {"room": room}
+
+    @property
+    def native_value(self) -> int:
+        """Return the interval in days."""
+        return self._manager.get_room_interval_days(self._room)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Expose the interval in force (vacation mode stretches it)."""
+        return {
+            "effective_vacuum_interval_days": self._manager.get_interval_days(
+                self._room, "vacuum"
+            ),
+            "effective_mop_interval_days": self._manager.get_interval_days(
+                self._room, "mop"
+            ),
+        }
+
+    async def async_set_native_value(self, value: float) -> None:
+        """Change the interval."""
+        await self._manager.async_set_room_interval_days(self._room, round(value))

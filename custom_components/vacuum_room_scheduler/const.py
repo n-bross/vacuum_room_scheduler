@@ -39,14 +39,25 @@ MAX_RESPONSE_DELAY_DAYS = 365
 
 TTS_SPEAK_SERVICE = "tts.speak"
 
-PLATFORMS = ["sensor", "switch", "select", "button"]
+PLATFORMS = ["sensor", "switch", "select", "number", "button"]
 
-# Per-room interval choices offered by the select entities (days). "default"
-# follows the global interval from the options, "never" excludes the room.
-INTERVAL_DEFAULT = "default"
-INTERVAL_NEVER = "never"
-INTERVAL_CHOICES = (1, 2, 3, 5, 7, 14)
-INTERVAL_OPTIONS = [INTERVAL_DEFAULT, *(str(days) for days in INTERVAL_CHOICES), INTERVAL_NEVER]
+# Per-room interval (number entity), in days.
+ROOM_INTERVAL_MIN_DAYS = 1
+ROOM_INTERVAL_MAX_DAYS = 30
+
+# What is cleaned in a room (per-room select).
+ROOM_MODE_BOTH = "both"
+ROOM_MODE_VACUUM = "vacuum"
+ROOM_MODE_MOP = "mop"
+ROOM_MODE_OFF = "off"
+ROOM_MODE_OPTIONS = [ROOM_MODE_BOTH, ROOM_MODE_VACUUM, ROOM_MODE_MOP, ROOM_MODE_OFF]
+
+# Options of a robot's cleaning-mode select (e.g. Dreame), per room mode.
+ROBOT_CLEANING_MODE = {
+    ROOM_MODE_BOTH: "sweeping_and_mopping",
+    ROOM_MODE_VACUUM: "sweeping",
+    ROOM_MODE_MOP: "mopping",
+}
 
 # What to do with a due room while someone is home (per-room select).
 WHEN_HOME_ASK = "ask"

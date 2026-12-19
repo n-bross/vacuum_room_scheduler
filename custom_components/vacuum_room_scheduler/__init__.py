@@ -29,6 +29,7 @@ from homeassistant.core import (
 )
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import (
     async_call_later,
     async_track_point_in_time,
@@ -73,12 +74,15 @@ from .const import (
     EVENT_NOTIFICATION_ACTION,
     EVENT_RESPONSE,
     FAILURE_NOTIFY_COOLDOWN_HOURS,
-    INTERVAL_DEFAULT,
-    INTERVAL_NEVER,
-    INTERVAL_OPTIONS,
     MAX_RESPONSE_DELAY_DAYS,
     MAX_RESPONSE_DELAY_HOURS,
     PLATFORMS,
+    ROBOT_CLEANING_MODE,
+    ROOM_INTERVAL_MAX_DAYS,
+    ROOM_INTERVAL_MIN_DAYS,
+    ROOM_MODE_BOTH,
+    ROOM_MODE_OFF,
+    ROOM_MODE_OPTIONS,
     REMINDER_MINUTES,
     SERVICE_HANDLE_RESPONSE,
     START_CONFIRM_TIMEOUT_MINUTES,
@@ -263,6 +267,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Vacuum Room Scheduler from a config entry."""
+    _remove_retired_entities(hass, entry)
     manager = VacuumRoomSchedulerManager(hass, entry)
     await manager.async_start()
 
@@ -271,6 +276,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     return True
+
+
+def _remove_retired_entities(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Drop entities of earlier versions (per-mode interval selects)."""
+    registry = er.async_get(hass)
+    for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
+        if entity.unique_id.endswith(("_vacuum_interval", "_mop_interval")):
+            registry.async_remove(entity.entity_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -401,8 +414,10 @@ class VacuumRoomSchedulerManager:
         self._room_when_home: dict[str, str] = {}
         # Open phone questions: token -> task key.
         self._asks: dict[str, str] = {}
-        # task key -> one of INTERVAL_OPTIONS (absent means INTERVAL_DEFAULT).
-        self._room_intervals: dict[str, str] = {}
+        # room -> interval in days (absent: global interval from the options).
+        self._room_interval_days: dict[str, int] = {}
+        # room -> one of ROOM_MODE_OPTIONS (absent means ROOM_MODE_BOTH).
+        self._room_modes: dict[str, str] = {}
         self._last_failure: dict[str, str] | None = None
         self._failure_notified: dict[str, datetime] = {}
         self._state_listeners: list[Callable[[], None]] = []
@@ -633,13 +648,21 @@ class VacuumRoomSchedulerManager:
         self._scheduled = _normalize_task_state(
             data.get("scheduled_by_mode", {}), self.rooms
         )
-        self._room_intervals = {
-            task_key: option
-            for task_key, option in _normalize_task_state(
-                data.get("room_intervals", {}), self.rooms
-            ).items()
-            if option in INTERVAL_OPTIONS and option != INTERVAL_DEFAULT
-        }
+        raw_days = data.get("room_interval_days", {})
+        if isinstance(raw_days, dict):
+            for room, days in raw_days.items():
+                if room in self.rooms and isinstance(days, int):
+                    self._room_interval_days[room] = _clamp_interval(days)
+        raw_modes = data.get("room_modes", {})
+        if isinstance(raw_modes, dict):
+            self._room_modes = {
+                room: mode
+                for room, mode in raw_modes.items()
+                if room in self.rooms and mode in ROOM_MODE_OPTIONS
+                and mode != ROOM_MODE_BOTH
+            }
+        if "room_interval_days" not in data:
+            self._migrate_room_intervals(data.get("room_intervals", {}))
         self.automation_enabled = bool(data.get("automation_enabled", True))
         self.vacation_mode = bool(data.get("vacation_mode", False))
         raw_when_home = data.get("room_when_home", {})
@@ -681,7 +704,8 @@ class VacuumRoomSchedulerManager:
                 "last_prompted_by_mode": self._last_prompted,
                 "last_attempted_by_mode": self._last_attempted,
                 "scheduled_by_mode": self._scheduled,
-                "room_intervals": self._room_intervals,
+                "room_interval_days": self._room_interval_days,
+                "room_modes": self._room_modes,
                 "automation_enabled": self.automation_enabled,
                 "vacation_mode": self.vacation_mode,
                 "room_when_home": self._room_when_home,
@@ -725,22 +749,54 @@ class VacuumRoomSchedulerManager:
         """Return the effective interval in days, or None if never cleaned."""
         return self._effective_interval_days(room, mode)
 
-    def get_room_interval_option(self, room: str, mode: str) -> str:
-        """Return the per-room interval choice (one of INTERVAL_OPTIONS)."""
-        return self._room_intervals.get(_task_key(room, mode), INTERVAL_DEFAULT)
+    def get_room_interval_days(self, room: str) -> int:
+        """Return the room's interval setting in days (before vacation mode)."""
+        if room in self._room_interval_days:
+            return self._room_interval_days[room]
+        room_mode = self.get_room_mode(room)
+        return self._clean_interval_days(
+            CLEAN_MODE_MOP if room_mode == CLEAN_MODE_MOP else CLEAN_MODE_VACUUM
+        )
 
-    async def async_set_room_interval_option(
-        self, room: str, mode: str, option: str
-    ) -> None:
-        """Set how often a room/mode task is due."""
-        if option not in INTERVAL_OPTIONS:
-            raise HomeAssistantError(f"Unsupported interval option: {option}")
-        task_key = _task_key(room, mode)
-        if option == INTERVAL_DEFAULT:
-            self._room_intervals.pop(task_key, None)
-        else:
-            self._room_intervals[task_key] = option
+    async def async_set_room_interval_days(self, room: str, days: int) -> None:
+        """Set every how many days a room is cleaned."""
+        self._room_interval_days[room] = _clamp_interval(days)
         await self._async_save_state()
+
+    def get_room_mode(self, room: str) -> str:
+        """Return what is cleaned in a room (one of ROOM_MODE_OPTIONS)."""
+        return self._room_modes.get(room, ROOM_MODE_BOTH)
+
+    async def async_set_room_mode(self, room: str, room_mode: str) -> None:
+        """Set what is cleaned in a room."""
+        if room_mode not in ROOM_MODE_OPTIONS:
+            raise HomeAssistantError(f"Unsupported option: {room_mode}")
+        if room_mode == ROOM_MODE_BOTH:
+            self._room_modes.pop(room, None)
+        else:
+            self._room_modes[room] = room_mode
+        await self._async_save_state()
+
+    def _migrate_room_intervals(self, raw: Any) -> None:
+        """Convert the per-mode interval choices of version 1.7.0-dev."""
+        if not isinstance(raw, dict):
+            return
+        for room in self.rooms:
+            vacuum_choice = raw.get(_task_key(room, CLEAN_MODE_VACUUM), "default")
+            mop_choice = raw.get(_task_key(room, CLEAN_MODE_MOP), "default")
+            days = [
+                int(choice)
+                for choice in (vacuum_choice, mop_choice)
+                if isinstance(choice, str) and choice.isdigit()
+            ]
+            if days:
+                self._room_interval_days[room] = _clamp_interval(min(days))
+            if vacuum_choice == "never" and mop_choice == "never":
+                self._room_modes[room] = ROOM_MODE_OFF
+            elif vacuum_choice == "never":
+                self._room_modes[room] = CLEAN_MODE_MOP
+            elif mop_choice == "never":
+                self._room_modes[room] = CLEAN_MODE_VACUUM
 
     async def async_set_automation_enabled(self, enabled: bool) -> None:
         """Turn the automatic scheduling on or off."""
@@ -1206,6 +1262,7 @@ class VacuumRoomSchedulerManager:
         self, room: str, mode: str, segment_id: int, ignore_presence: bool = False
     ) -> str:
         """Send the clean command, trying integration-specific variants in turn."""
+        await self._async_set_robot_cleaning_mode(room)
         attempts: list[tuple[str, dict[str, Any]]] = [
             (
                 vacuum.SERVICE_SEND_COMMAND,
@@ -1267,6 +1324,33 @@ class VacuumRoomSchedulerManager:
             return START_OK
 
         return START_FAILED
+
+    async def _async_set_robot_cleaning_mode(self, room: str) -> None:
+        """Switch the robot to the room's mode if it has a cleaning-mode select.
+
+        Supports integrations such as Dreame that expose
+        select.<vacuum>_cleaning_mode with sweeping/mopping options.
+        """
+        wanted = ROBOT_CLEANING_MODE.get(self.get_room_mode(room))
+        object_id = self.vacuum_entity_id.split(".", 1)[1]
+        select_id = f"select.{object_id}_cleaning_mode"
+        state = self.hass.states.get(select_id)
+        if (
+            wanted is None
+            or state is None
+            or state.state == wanted
+            or wanted not in (state.attributes.get("options") or [])
+        ):
+            return
+        try:
+            await self.hass.services.async_call(
+                "select",
+                "select_option",
+                {"entity_id": select_id, "option": wanted},
+                blocking=True,
+            )
+        except (HomeAssistantError, vol.Invalid) as err:
+            _LOGGER.warning("Could not set %s to %s: %s", select_id, wanted, err)
 
     def _cancel_pending_timeout(self) -> None:
         if self._unsub_pending_timeout is not None:
@@ -1599,6 +1683,8 @@ class VacuumRoomSchedulerManager:
                 )
             else:
                 credited.add((pending.room, pending.mode))
+                # A combined run (e.g. sweeping and mopping) counts for both.
+                credited |= {(pending.room, mode) for mode in run_modes}
 
         if not credited:
             return
@@ -1767,13 +1853,10 @@ class VacuumRoomSchedulerManager:
 
     def _effective_interval_days(self, room: str, mode: str) -> int | None:
         """Return the interval in force for a room/mode task, None for never."""
-        option = self.get_room_interval_option(room, mode)
-        if option == INTERVAL_NEVER:
+        room_mode = self.get_room_mode(room)
+        if room_mode == ROOM_MODE_OFF or room_mode not in (ROOM_MODE_BOTH, mode):
             return None
-        if option == INTERVAL_DEFAULT:
-            interval = self._clean_interval_days(mode)
-        else:
-            interval = max(1, int(option))
+        interval = self.get_room_interval_days(room)
         if self.vacation_mode:
             interval = max(
                 interval * VACATION_INTERVAL_FACTOR, VACATION_MIN_INTERVAL_DAYS
@@ -2032,6 +2115,11 @@ def _bounded_int(digits: str, maximum: int) -> int | None:
         return None
     value = int(digits)
     return value if value <= maximum else None
+
+
+def _clamp_interval(days: int) -> int:
+    """Keep a room interval within the allowed range."""
+    return max(ROOM_INTERVAL_MIN_DAYS, min(ROOM_INTERVAL_MAX_DAYS, int(days)))
 
 
 def _ask_tag(token: str) -> str:

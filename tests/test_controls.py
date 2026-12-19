@@ -28,8 +28,9 @@ AUTOMATION = "switch.vacuum_room_scheduler_automation"
 VACATION = "switch.vacuum_room_scheduler_vacation_mode"
 KITCHEN_WHEN_HOME = "select.vacuum_room_scheduler_kitchen_when_someone_is_home"
 STATUS = "sensor.vacuum_room_scheduler_status"
-KITCHEN_VACUUM = "select.vacuum_room_scheduler_kitchen_vacuum"
-HALL_VACUUM = "select.vacuum_room_scheduler_hall_vacuum"
+KITCHEN_INTERVAL = "number.vacuum_room_scheduler_kitchen_interval"
+KITCHEN_MODE = "select.vacuum_room_scheduler_kitchen_cleaning"
+HALL_MODE = "select.vacuum_room_scheduler_hall_cleaning"
 
 
 @pytest.fixture(autouse=True)
@@ -67,7 +68,8 @@ async def test_entities_are_created(hass: HomeAssistant) -> None:
     assert hass.states.get(AUTOMATION).state == "on"
     assert hass.states.get(VACATION).state == "off"
     assert hass.states.get(KITCHEN_WHEN_HOME).state == "ask"
-    assert hass.states.get(KITCHEN_VACUUM).state == "default"
+    assert hass.states.get(KITCHEN_INTERVAL).state == "1"
+    assert hass.states.get(KITCHEN_MODE).state == "both"
     assert hass.states.get(STATUS).state == "waiting_presence"
 
 
@@ -99,24 +101,83 @@ async def test_automation_off_drops_schedules(hass: HomeAssistant) -> None:
     assert manager._scheduled_unsubs == {}
 
 
-async def test_room_interval_select(hass: HomeAssistant) -> None:
+async def test_room_interval_and_mode(hass: HomeAssistant) -> None:
     _entry_, manager = await _setup(hass)
     _mark_cleaned(manager, "Kitchen", "vacuum", days_ago=2)
+    _mark_cleaned(manager, "Kitchen", "mop", days_ago=2)
     _mark_cleaned(manager, "Hall", "vacuum", days_ago=30)
     assert ("Kitchen", "vacuum") in manager.get_due_tasks()
 
-    await _service(hass, "select", "select_option", KITCHEN_VACUUM, option="3")
-    await _service(hass, "select", "select_option", HALL_VACUUM, option="never")
-
+    # One interval covers vacuum and mop of a room.
+    await _service(hass, "number", "set_value", KITCHEN_INTERVAL, value=3)
     due = manager.get_due_tasks()
     assert ("Kitchen", "vacuum") not in due
-    assert ("Hall", "vacuum") not in due
-    assert hass.states.get(KITCHEN_VACUUM).state == "3"
-    assert hass.states.get(KITCHEN_VACUUM).attributes["effective_interval_days"] == 3
-    assert manager.get_next_planned("Hall", "vacuum") is None
+    assert ("Kitchen", "mop") not in due
+    assert hass.states.get(KITCHEN_INTERVAL).state == "3"
+    assert manager.get_interval_days("Kitchen", "mop") == 3
 
-    await _service(hass, "select", "select_option", KITCHEN_VACUUM, option="default")
-    assert manager.get_interval_days("Kitchen", "vacuum") == 1
+    await _service(hass, "select", "select_option", HALL_MODE, option="mop")
+    assert manager.get_interval_days("Hall", "vacuum") is None
+    assert manager.get_next_planned("Hall", "vacuum") is None
+    assert ("Hall", "mop") in manager.get_due_tasks()
+
+    await _service(hass, "select", "select_option", HALL_MODE, option="off")
+    assert not any(room == "Hall" for room, _ in manager.get_due_tasks())
+
+
+async def test_robot_cleaning_mode_follows_room_mode(hass: HomeAssistant) -> None:
+    async_mock_service(hass, "vacuum", "send_command")
+    _entry_, manager = await _setup(hass)
+    # Registered after setup: the select platform brings its own service.
+    selects = async_mock_service(hass, "select", "select_option")
+    hass.states.async_set(
+        "select.robot_cleaning_mode",
+        "sweeping_and_mopping",
+        {"options": ["sweeping", "mopping", "sweeping_and_mopping"]},
+    )
+    hass.states.async_set(PRESENCE, "off")
+    await manager.async_set_room_mode("Kitchen", "vacuum")
+    selects.clear()
+
+    assert await manager._async_start_room_clean("Kitchen", "vacuum", "test") == START_OK
+    assert selects[-1].data == {
+        "entity_id": "select.robot_cleaning_mode",
+        "option": "sweeping",
+    }
+
+
+async def test_combined_run_credits_both_modes(hass: HomeAssistant) -> None:
+    async_mock_service(hass, "vacuum", "send_command")
+    _entry_, manager = await _setup(hass)
+    hass.states.async_set(PRESENCE, "off")
+    assert await manager._async_start_room_clean("Kitchen", "vacuum", "test") == START_OK
+    await _set_vacuum(hass, "cleaning", cleaning_mode="Sweeping and mopping")
+    await _set_vacuum(hass, "docked")
+    assert manager.get_last_cleaned("Kitchen", "vacuum") is not None
+    assert manager.get_last_cleaned("Kitchen", "mop") is not None
+
+
+async def test_old_interval_choices_are_migrated(hass: HomeAssistant, hass_storage) -> None:
+    entry = _entry()
+    hass_storage[f"{DOMAIN}_{entry.entry_id}"] = {
+        "version": 1,
+        "key": f"{DOMAIN}_{entry.entry_id}",
+        "data": {
+            "room_intervals": {
+                "Kitchen::vacuum": "3",
+                "Kitchen::mop": "5",
+                "Hall::vacuum": "never",
+            }
+        },
+    }
+    hass.states.async_set(PRESENCE, "on")
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    manager = hass.data[DOMAIN][DATA_MANAGERS][entry.entry_id]
+    assert manager.get_room_interval_days("Kitchen") == 3
+    assert manager.get_room_mode("Kitchen") == "both"
+    assert manager.get_room_mode("Hall") == "mop"
 
 
 async def test_vacation_mode_stretches_intervals_and_mutes_prompts(
@@ -127,7 +188,7 @@ async def test_vacation_mode_stretches_intervals_and_mutes_prompts(
     await _service(hass, "switch", "turn_on", VACATION)
 
     assert manager.get_interval_days("Kitchen", "vacuum") == 7  # 1 day -> min 7
-    await _service(hass, "select", "select_option", KITCHEN_VACUUM, option="5")
+    await _service(hass, "number", "set_value", KITCHEN_INTERVAL, value=5)
     assert manager.get_interval_days("Kitchen", "vacuum") == 15
 
     # Never cleaned counts as due; someone is home, but vacation mode stays quiet.
@@ -230,14 +291,14 @@ async def test_controls_survive_reload(hass: HomeAssistant) -> None:
     entry, _manager = await _setup(hass)
     await _service(hass, "switch", "turn_off", AUTOMATION)
     await _service(hass, "switch", "turn_on", VACATION)
-    await _service(hass, "select", "select_option", KITCHEN_VACUUM, option="14")
+    await _service(hass, "number", "set_value", KITCHEN_INTERVAL, value=14)
 
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
     manager = hass.data[DOMAIN][DATA_MANAGERS][entry.entry_id]
     assert not manager.automation_enabled
     assert manager.vacation_mode
-    assert manager.get_room_interval_option("Kitchen", "vacuum") == "14"
+    assert manager.get_room_interval_days("Kitchen") == 14
 
 
 async def test_failed_start_notifies_once(hass: HomeAssistant) -> None:
@@ -318,7 +379,7 @@ async def test_sync_button_adds_new_rooms(hass: HomeAssistant) -> None:
     assert len(rooms) == 3
     manager = hass.data[DOMAIN][DATA_MANAGERS][entry.entry_id]
     assert "Master Bedroom" in manager.rooms
-    assert hass.states.get("select.vacuum_room_scheduler_master_bedroom_vacuum") is not None
+    assert hass.states.get("number.vacuum_room_scheduler_master_bedroom_interval") is not None
 
     # A second sync finds nothing new and does not touch the entry.
     await _service(hass, "button", "press", "button.vacuum_room_scheduler_synchronize_rooms")
@@ -340,8 +401,7 @@ async def test_rooms_missing_on_map_are_skipped(hass: HomeAssistant) -> None:
     assert "rooms" not in entry.options
 
     hass.states.async_set(PRESENCE, "off")
-    await manager.async_set_room_interval_option("Kitchen", "vacuum", "never")
-    await manager.async_set_room_interval_option("Kitchen", "mop", "never")
+    await manager.async_set_room_mode("Kitchen", "off")
     await manager._async_periodic_check()
     assert commands == []
 
