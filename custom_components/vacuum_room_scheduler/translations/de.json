@@ -128,8 +128,12 @@
           "waiting_presence": "Fällig, wartet bis niemand zu Hause ist",
           "waiting_window": "Fällig, wartet auf das Zeitfenster",
           "due": "Fällig, startet gleich",
-          "waiting_answer": "Fällig, wartet auf deine Antwort"
+          "waiting_answer": "Fällig, wartet auf deine Antwort",
+          "will_ask": "Fällig, fragt vor dem Reinigen nach"
         }
+      },
+      "next_step": {
+        "name": "Nächster Schritt"
       }
     },
     "switch": {

@@ -128,8 +128,12 @@
           "waiting_presence": "Due, waiting until nobody is home",
           "waiting_window": "Due, waiting for the time window",
           "due": "Due, starting soon",
-          "waiting_answer": "Due, waiting for your answer"
+          "waiting_answer": "Due, waiting for your answer",
+          "will_ask": "Due, asks before cleaning"
         }
+      },
+      "next_step": {
+        "name": "Next step"
       }
     },
     "switch": {

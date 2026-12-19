@@ -30,7 +30,10 @@ async def async_setup_entry(
     if manager is None:
         return
 
-    entities: list[SensorEntity] = [VacuumRoomSchedulerStatusSensor(manager)]
+    entities: list[SensorEntity] = [
+        VacuumRoomSchedulerStatusSensor(manager),
+        VacuumRoomSchedulerNextStepSensor(manager),
+    ]
     for room_name in manager.rooms:
         entities.append(VacuumRoomLastCleanedSensor(manager, room_name, CLEAN_MODE_VACUUM))
         entities.append(VacuumRoomLastCleanedSensor(manager, room_name, CLEAN_MODE_MOP))
@@ -165,6 +168,51 @@ class VacuumRoomSchedulerStatusSensor(VacuumRoomSchedulerEntity, SensorEntity):
                 f"{room} ({mode})" for room, mode in self._manager.get_due_tasks()
             ],
             "rooms_missing_on_vacuum_map": self._manager.get_rooms_missing_on_map(),
+            "plan": _plan_attribute(self._manager),
             "last_failure": failure.get("message"),
             "last_failure_time": failure.get("time"),
+        }
+
+
+def _plan_attribute(manager: VacuumRoomSchedulerManager) -> list[dict[str, Any]]:
+    """Return the plan with ISO timestamps, for attributes and dashboards."""
+    return [
+        {**item, "at": item["at"].isoformat() if item["at"] else None}
+        for item in manager.get_plan()
+    ]
+
+
+class VacuumRoomSchedulerNextStepSensor(VacuumRoomSchedulerEntity, SensorEntity):
+    """When the scheduler next does something (start, ask, or the next due room)."""
+
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_translation_key = "next_step"
+    _attr_icon = "mdi:calendar-clock"
+
+    def __init__(self, manager: VacuumRoomSchedulerManager) -> None:
+        """Initialize the sensor."""
+        super().__init__(manager, "next_step")
+
+    @property
+    def native_value(self) -> datetime | None:
+        """Return the time of the first timed step."""
+        if not self._manager.automation_enabled:
+            return None
+        for item in self._manager.get_plan():
+            if item["at"] is not None:
+                return item["at"]
+        return None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Expose the whole plan."""
+        plan = _plan_attribute(self._manager)
+        first = next((item for item in plan if item["at"] is not None), None)
+        return {
+            "plan": plan,
+            "rooms": first["room"] if first else None,
+            "action": first["action"] if first else None,
+            "window_start": self._manager.window_start.strftime("%H:%M"),
+            "window_end": self._manager.window_end.strftime("%H:%M"),
+            "someone_home": self._manager._is_someone_home(),
         }

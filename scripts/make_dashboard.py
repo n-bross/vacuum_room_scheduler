@@ -86,6 +86,42 @@ class WS:
                 return msg
 
 
+# German explanation of the plan: which room, vacuum and/or mop, what and when.
+PLAN_TEMPLATE = """{%- set s = 'sensor.vacuum_room_scheduler_next_step' -%}
+{%- set plan = state_attr(s, 'plan') or [] -%}
+{%- if not is_state('switch.vacuum_room_scheduler_automation', 'on') -%}
+Die Automatik ist aus, es wird nichts geplant.
+{%- elif plan | length == 0 -%}
+Keine Räume geplant.
+{%- else -%}
+**Was als Nächstes passiert**
+{% for p in plan %}
+{%- set m = p.modes | join(' + ') | replace('vacuum', 'Saugen') | replace('mop', 'Wischen') -%}
+{%- set ns = namespace(zeit='') -%}
+{%- if p.at -%}
+{%- set t = as_local(as_datetime(p.at)) -%}
+{%- set d = (t.date() - now().date()).days -%}
+{%- if t <= now() + timedelta(minutes=1) -%}{%- set ns.zeit = 'jetzt' -%}
+{%- else -%}{%- set ns.zeit = ('heute' if d == 0 else 'morgen' if d == 1 else 'am ' ~ t.strftime('%d.%m.')) ~ ' um ' ~ t.strftime('%H:%M') -%}
+{%- endif -%}
+{%- endif %}
+- **{{ p.room }}** ({{ m }}): {% if p.action == 'clean' -%}
+startet {{ ns.zeit }}
+{%- elif p.action == 'ask' -%}
+fällig, fragt {{ ns.zeit }} auf dem Handy nach
+{%- elif p.action == 'answer' -%}
+wartet auf deine Antwort auf dem Handy
+{%- elif p.action == 'wait_home' -%}
+fällig, wartet bis niemand da ist
+{%- else -%}
+wieder fällig {{ ns.zeit }}
+{%- endif %}
+{%- endfor %}
+
+<small>Gereinigt und gefragt wird nur zwischen {{ state_attr(s, 'window_start') }} und {{ state_attr(s, 'window_end') }} Uhr. {{ 'Gerade ist jemand da, deshalb wird vorher gefragt (je nach Raum-Einstellung).' if state_attr(s, 'someone_home') else 'Gerade ist niemand da, fällige Räume werden ohne Nachfrage gereinigt.' }}</small>
+{%- endif -%}"""
+
+
 def tile(entity: str, name: str | None = None, **extra) -> dict:
     card = {"type": "tile", "entity": entity}
     if name:
@@ -129,6 +165,7 @@ def main() -> None:
                 grid_options={"columns": 12},
             ),
             tile(f"sensor.{P}_status", "Status", grid_options={"columns": 12}),
+            {"type": "markdown", "content": PLAN_TEMPLATE, "grid_options": {"columns": 12}},
             tile(f"switch.{P}_automation", "Automatik", tap_action={"action": "toggle"}),
             tile(f"switch.{P}_vacation_mode", "Urlaubsmodus", tap_action={"action": "toggle"}),
             tile(

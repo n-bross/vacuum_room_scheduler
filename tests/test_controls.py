@@ -70,7 +70,7 @@ async def test_entities_are_created(hass: HomeAssistant) -> None:
     assert hass.states.get(KITCHEN_WHEN_HOME).state == "ask"
     assert hass.states.get(KITCHEN_INTERVAL).state == "1"
     assert hass.states.get(KITCHEN_MODE).state == "both"
-    assert hass.states.get(STATUS).state == "waiting_presence"
+    assert hass.states.get(STATUS).state == "will_ask"
 
 
 async def test_automation_switch_stops_and_resumes(hass: HomeAssistant) -> None:
@@ -480,3 +480,57 @@ async def test_vacuum_room_select_appears_when_map_loads(hass: HomeAssistant) ->
     hass.states.async_set(VACUUM, "docked", _vacuum_rooms((16, "Kitchen")))
     await hass.async_block_till_done()
     assert hass.states.get(entity_id).state == "unavailable"
+
+
+async def test_plan_explains_what_happens_next(hass: HomeAssistant) -> None:
+    _entry_, manager = await _setup(hass, notify_service="notify.mobile_app_phone")
+    async_mock_service(hass, "notify", "mobile_app_phone")
+    now = dt_util.now()
+    # Kitchen is due for both, Hall was cleaned yesterday (due again in 2 days).
+    _mark_cleaned(manager, "Kitchen", "vacuum", 3)
+    _mark_cleaned(manager, "Kitchen", "mop", 3)
+    _mark_cleaned(manager, "Hall", "vacuum", 0.5)
+    _mark_cleaned(manager, "Hall", "mop", 0.5)
+    await manager.async_set_room_interval_days("Hall", 2)
+    manager._last_prompted.clear()
+
+    plan = {item["room"]: item for item in manager.get_plan(now)}
+    assert plan["Kitchen"]["action"] == "ask"
+    assert plan["Kitchen"]["modes"] == ["vacuum", "mop"]
+    assert plan["Hall"]["action"] == "planned"
+    assert plan["Hall"]["modes"] == ["vacuum", "mop"]
+    assert plan["Hall"]["at"] > now + timedelta(days=1)
+
+    # Asked a moment ago: the next question waits for the cooldown.
+    manager._last_prompted["Kitchen::vacuum"] = now.isoformat()
+    kitchen = {item["room"]: item for item in manager.get_plan(now)}["Kitchen"]
+    assert kitchen["at"] >= now + timedelta(hours=12) - timedelta(minutes=1)
+
+    await manager.async_set_room_when_home_option("Kitchen", "wait")
+    kitchen = manager.get_plan(now)[0]
+    assert (kitchen["room"], kitchen["action"], kitchen["at"]) == ("Kitchen", "wait_home", None)
+
+    hass.states.async_set(PRESENCE, "off")
+    manager._last_attempted["Kitchen::vacuum"] = now.isoformat()
+    kitchen = manager.get_plan(now)[0]
+    assert kitchen["action"] == "clean"
+    assert kitchen["at"] >= now + timedelta(hours=11)
+
+    state = hass.states.get("sensor.vacuum_room_scheduler_next_step")
+    assert state is not None and "plan" in state.attributes
+
+
+async def test_plan_waits_for_time_window(hass: HomeAssistant) -> None:
+    now = dt_util.now()
+    start = (now + timedelta(hours=2)).replace(second=0, microsecond=0)
+    end = start + timedelta(hours=1)
+    if end.date() != start.date():
+        pytest.skip("window would cross midnight")
+    _entry_, manager = await _setup(
+        hass, window_start=start.strftime("%H:%M:00"), window_end=end.strftime("%H:%M:00")
+    )
+    hass.states.async_set(PRESENCE, "off")
+    first = manager.get_plan(now)[0]
+    assert first["action"] == "clean"
+    assert first["at"] == start
+    assert manager.get_status() == "waiting_window"

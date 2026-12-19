@@ -170,8 +170,10 @@ STATUS_WAITING_PRESENCE = "waiting_presence"
 STATUS_WAITING_WINDOW = "waiting_window"
 STATUS_DUE = "due"
 STATUS_WAITING_ANSWER = "waiting_answer"
+STATUS_WILL_ASK = "will_ask"
 STATUS_OPTIONS = [
     STATUS_WAITING_ANSWER,
+    STATUS_WILL_ASK,
     STATUS_OFF,
     STATUS_CLEANING,
     STATUS_IDLE,
@@ -1035,6 +1037,100 @@ class VacuumRoomSchedulerManager:
                     due.append((room, mode))
         return due
 
+    def get_plan(self, now: datetime | None = None) -> list[dict[str, Any]]:
+        """Return what happens next per room, soonest first.
+
+        Each entry: room, modes (vacuum/mop), action and at (when it happens,
+        None while that depends on nobody being home). Actions: clean (starts
+        by itself), ask (phone question), answer (question open), wait_home
+        (waits until nobody is home) and planned (not due yet, at = due date).
+        """
+        now = now or dt_util.now()
+        missing = set(self.get_rooms_missing_on_map())
+        someone_home = self._is_someone_home()
+        window = self._next_window_start(now)
+        open_asks = {task_key for task_key in self._asks.values()}
+        cooldown = timedelta(hours=self.prompt_cooldown_hours)
+        plan: list[dict[str, Any]] = []
+        for room in self.rooms:
+            if room in missing:
+                continue
+            due_modes: list[str] = []
+            planned: dict[str, datetime] = {}
+            for mode in CLEAN_MODES:
+                interval = self._effective_interval_days(room, mode)
+                if interval is None:
+                    continue
+                if _task_key(room, mode) in self._scheduled:
+                    scheduled = self.get_scheduled(room, mode)
+                    if scheduled is not None:
+                        plan.append(
+                            {"room": room, "modes": [mode], "action": "clean", "at": scheduled}
+                        )
+                    continue
+                if self._days_since_clean(room, mode, now, interval) >= interval:
+                    due_modes.append(mode)
+                    continue
+                if (next_planned := self.get_next_planned(room, mode)) is not None:
+                    planned[mode] = next_planned
+            if not due_modes:
+                if planned:
+                    next_due = min(planned.values())
+                    plan.append(
+                        {
+                            "room": room,
+                            # Modes due within the same day are cleaned together.
+                            "modes": [
+                                mode
+                                for mode, when in planned.items()
+                                if when - next_due < timedelta(hours=12)
+                            ],
+                            "action": "planned",
+                            "at": self._next_window_start(next_due),
+                        }
+                    )
+                continue
+
+            def _after(stamps: dict[str, str]) -> datetime:
+                latest = window
+                for mode in due_modes:
+                    last = _parse_datetime(stamps.get(_task_key(room, mode)))
+                    if last is not None and last + cooldown > latest:
+                        latest = self._next_window_start(last + cooldown)
+                return latest
+
+            when_home = self.get_room_when_home_option(room)
+            entry: dict[str, Any] = {"room": room, "modes": due_modes}
+            if someone_home and when_home != WHEN_HOME_CLEAN:
+                if any(_task_key(room, mode) in open_asks for mode in due_modes):
+                    entry.update(action="answer", at=None)
+                elif when_home == WHEN_HOME_ASK and not self.vacation_mode:
+                    entry.update(action="ask", at=_after(self._last_prompted))
+                else:
+                    entry.update(action="wait_home", at=None)
+            else:
+                entry.update(action="clean", at=_after(self._last_attempted))
+            plan.append(entry)
+
+        order = {"answer": 0, "clean": 1, "ask": 1, "wait_home": 2, "planned": 3}
+        plan.sort(key=lambda item: (order[item["action"]], item["at"] or now))
+        return plan
+
+    def _next_window_start(self, when: datetime) -> datetime:
+        """Return when, if inside the time window, else the next window start."""
+        when = dt_util.as_local(when)
+        if self._is_in_time_window(when):
+            return when
+        start = when.replace(
+            hour=self.window_start.hour,
+            minute=self.window_start.minute,
+            second=0,
+            microsecond=0,
+        )
+        if start <= when:
+            start += timedelta(days=1)
+        return start
+
     def get_status(self) -> str:
         """Return a short explanation of what the scheduler is doing."""
         if not self.automation_enabled:
@@ -1042,17 +1138,17 @@ class VacuumRoomSchedulerManager:
         if self._vacuum_is_busy():
             return STATUS_CLEANING
         now = dt_util.now()
-        due = self.get_due_tasks(now)
-        if not due:
+        upcoming = [item for item in self.get_plan(now) if item["action"] != "planned"]
+        if not upcoming:
             return STATUS_IDLE
-        if self._asks:
+        first = upcoming[0]
+        if first["action"] == "answer":
             return STATUS_WAITING_ANSWER
-        if self._is_someone_home() and all(
-            self.get_room_when_home_option(room) != WHEN_HOME_CLEAN
-            for room, _mode in due
-        ):
+        if first["action"] == "wait_home":
             return STATUS_WAITING_PRESENCE
-        if not self._is_in_time_window(now):
+        if first["action"] == "ask":
+            return STATUS_WILL_ASK
+        if first["at"] is not None and first["at"] > now + timedelta(minutes=1):
             return STATUS_WAITING_WINDOW
         return STATUS_DUE
 
