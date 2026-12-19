@@ -123,6 +123,25 @@ wieder fällig {{ zeit(p.at) }}
 {%- endif -%}"""
 
 
+ROOM_ICONS = {
+    "küche": "mdi:countertop-outline",
+    "wohnzimmer": "mdi:sofa-outline",
+    "schlafzimmer": "mdi:bed-outline",
+    "eingang": "mdi:door",
+    "flur": "mdi:door",
+    "bad": "mdi:shower",
+    "badezimmer": "mdi:shower",
+    "büro": "mdi:desk",
+    "arbeitszimmer": "mdi:desk",
+    "kinderzimmer": "mdi:teddy-bear",
+    "balkon": "mdi:balcony",
+}
+
+
+def room_icon(name: str) -> str:
+    return ROOM_ICONS.get(name.casefold(), "mdi:floor-plan")
+
+
 def tile(entity: str, name: str | None = None, **extra) -> dict:
     card = {"type": "tile", "entity": entity}
     if name:
@@ -144,43 +163,12 @@ def main() -> None:
         eid = s["entity_id"]
         if eid.startswith(f"number.{P}_") and eid.endswith("_interval"):
             slug = eid[len(f"number.{P}_") : -len("_interval")]
+            if slug == "all_rooms":
+                continue
             friendly = s["attributes"].get("friendly_name", slug)
             name = friendly.removeprefix("Vacuum Room Scheduler ").rsplit(" ", 1)[0]
             rooms.append((slug, name))
     rooms.sort(key=lambda r: r[1].casefold())
-
-    overview = {
-        "type": "grid",
-        "cards": [
-            {"type": "heading", "heading": "Saugroboter", "icon": "mdi:robot-vacuum"},
-            tile(
-                VACUUM,
-                "Stauberling",
-                features=[
-                    {
-                        "type": "vacuum-commands",
-                        "commands": ["start_pause", "stop", "return_home"],
-                    }
-                ],
-                features_position="bottom",
-                grid_options={"columns": 12},
-            ),
-            tile(f"sensor.{P}_status", "Status", grid_options={"columns": 12}),
-            {"type": "markdown", "content": PLAN_TEMPLATE, "grid_options": {"columns": 12}},
-            tile(f"switch.{P}_automation", "Automatik", tap_action={"action": "toggle"}),
-            tile(f"switch.{P}_vacation_mode", "Urlaubsmodus", tap_action={"action": "toggle"}),
-            tile(
-                f"button.{P}_synchronize_rooms",
-                "Räume synchronisieren",
-                tap_action={
-                    "action": "perform-action",
-                    "perform_action": "button.press",
-                    "target": {"entity_id": f"button.{P}_synchronize_rooms"},
-                },
-                grid_options={"columns": 12},
-            ),
-        ],
-    }
 
     # Which smart-home room each room of the vacuum's map is.
     segments = sorted(
@@ -193,66 +181,141 @@ def main() -> None:
         ),
         key=lambda s: s["attributes"]["segment_id"],
     )
-    mapping = {
-        "type": "grid",
-        "cards": [
-            {"type": "heading", "heading": "Räume vom Sauger", "icon": "mdi:map-marker-path"},
-            *(
-                tile(
-                    s["entity_id"],
-                    s["attributes"].get("friendly_name", s["entity_id"])
-                    .removeprefix("Vacuum Room Scheduler ")
-                    .removeprefix("Vacuum room ")
-                    .removeprefix("Saugerraum "),
-                    features=[{"type": "select-options"}],
-                    features_position="inline",
-                    grid_options={"columns": 12},
-                )
-                for s in segments
-            ),
-        ],
-    }
+    def control(entity: str, name: str) -> dict:
+        """A number with -/+ or a select with its options, full width."""
+        feature = (
+            {"type": "numeric-input", "style": "buttons"}
+            if entity.startswith("number.")
+            else {"type": "select-options"}
+        )
+        return tile(
+            entity,
+            name,
+            features=[feature],
+            features_position="inline",
+            grid_options={"columns": 12},
+        )
 
-    sections = [overview, mapping]
-    for slug, name in rooms:
-        cards = [
-            {"type": "heading", "heading": name, "icon": "mdi:floor-plan"},
-            tile(
-                f"number.{P}_{slug}_interval",
-                "Alle … Tage",
-                features=[{"type": "numeric-input", "style": "buttons"}],
-                features_position="inline",
-                grid_options={"columns": 12},
-            ),
-            tile(
-                f"select.{P}_{slug}_cleaning",
-                "Reinigung",
-                features=[{"type": "select-options"}],
-                features_position="inline",
-                grid_options={"columns": 12},
-            ),
-            tile(
-                f"select.{P}_{slug}_when_someone_is_home",
-                "Wenn jemand da ist",
-                features=[{"type": "select-options"}],
-                features_position="inline",
-                grid_options={"columns": 12},
-            ),
-            tile(
-                f"number.{P}_{slug}_ask_after_days",
-                "Nachfragen nach … Tagen",
-                features=[{"type": "numeric-input", "style": "buttons"}],
-                features_position="inline",
-                grid_options={"columns": 12},
-            ),
+    def settings(prefix: str) -> list[dict]:
+        """The four settings, for all rooms (prefix all_rooms) or one room."""
+        return [
+            control(f"number.{P}_{prefix}_interval", "Alle … Tage"),
+            control(f"select.{P}_{prefix}_cleaning", "Reinigung"),
+            control(f"select.{P}_{prefix}_when_someone_is_home", "Wenn jemand da ist"),
+            control(f"number.{P}_{prefix}_ask_after_days", "Nachfragen nach … Tagen"),
         ]
-        for eid, label in (
-            (f"sensor.{P}_{slug}_last_vacuumed", "Zuletzt gesaugt"),
-            (f"sensor.{P}_{slug}_next_vacuum_due", "Nächstes Mal"),
-        ):
-            if eid in by_id:
-                cards.append(tile(eid, label, grid_options={"columns": 6}))
-        sections.append({"type": "grid", "cards": cards})
+
+    settings_path = f"/{URL_PATH}/einstellungen"
+
+    # --- Overview: what happens, the robot, two switches, the rooms. ---
+    overview = [
+        {
+            "type": "grid",
+            "column_span": 2,
+            "cards": [
+                {
+                    "type": "heading",
+                    "heading": "Saugroboter",
+                    "icon": "mdi:robot-vacuum",
+                    "badges": [{"type": "entity", "entity": f"sensor.{P}_status", "show_state": True}],
+                },
+                tile(
+                    VACUUM,
+                    "Stauberling",
+                    features=[
+                        {"type": "vacuum-commands", "commands": ["start_pause", "stop", "return_home"]}
+                    ],
+                    features_position="bottom",
+                    grid_options={"columns": 12},
+                ),
+                {"type": "markdown", "content": PLAN_TEMPLATE, "grid_options": {"columns": 12}},
+            ],
+        },
+        {
+            "type": "grid",
+            "cards": [
+                {"type": "heading", "heading": "Steuerung", "heading_style": "subtitle"},
+                tile(f"switch.{P}_automation", "Automatik", tap_action={"action": "toggle"},
+                     grid_options={"columns": 6}),
+                tile(f"switch.{P}_vacation_mode", "Urlaub", tap_action={"action": "toggle"},
+                     grid_options={"columns": 6}),
+                {"type": "heading", "heading": "Räume", "heading_style": "subtitle"},
+                *(
+                    tile(
+                        f"sensor.{P}_{slug}_next_vacuum_due",
+                        name,
+                        icon=room_icon(name),
+                        state_content=["state"],
+                        tap_action={"action": "navigate", "navigation_path": settings_path},
+                        grid_options={"columns": 6},
+                    )
+                    for slug, name in rooms
+                    if f"sensor.{P}_{slug}_next_vacuum_due" in by_id
+                ),
+                {
+                    "type": "button",
+                    "name": "Einstellungen",
+                    "icon": "mdi:cog-outline",
+                    "show_state": False,
+                    "tap_action": {"action": "navigate", "navigation_path": settings_path},
+                    "grid_options": {"columns": 12, "rows": 1},
+                },
+            ],
+        },
+    ]
+
+    # --- Settings (sub view): for all rooms, the exceptions, the map. ---
+    settings_sections = [
+        {
+            "type": "grid",
+            "cards": [
+                {"type": "heading", "heading": "Für alle Räume", "icon": "mdi:home-outline"},
+                *settings("all_rooms"),
+            ],
+        }
+    ]
+    for slug, name in rooms:
+        own = f"switch.{P}_{slug}_own_settings"
+        shown = [{"condition": "state", "entity": own, "state": "on"}]
+        settings_sections.append(
+            {
+                "type": "grid",
+                "cards": [
+                    {"type": "heading", "heading": name, "icon": room_icon(name)},
+                    tile(own, "Eigene Einstellungen", tap_action={"action": "toggle"},
+                         grid_options={"columns": 12}),
+                    *({**card, "visibility": shown} for card in settings(slug)),
+                ],
+            }
+        )
+    settings_sections.append(
+        {
+            "type": "grid",
+            "cards": [
+                {"type": "heading", "heading": "Räume vom Sauger", "icon": "mdi:map-marker-path"},
+                *(
+                    control(
+                        s["entity_id"],
+                        s["attributes"].get("friendly_name", s["entity_id"])
+                        .removeprefix("Vacuum Room Scheduler ")
+                        .removeprefix("Vacuum room ")
+                        .removeprefix("Saugerraum "),
+                    )
+                    for s in segments
+                ),
+                tile(
+                    f"button.{P}_synchronize_rooms",
+                    "Räume synchronisieren",
+                    tap_action={
+                        "action": "perform-action",
+                        "perform_action": "button.press",
+                        "target": {"entity_id": f"button.{P}_synchronize_rooms"},
+                    },
+                    grid_options={"columns": 12},
+                ),
+            ],
+        }
+    )
 
     config = {
         "title": "Saugroboter",
@@ -262,9 +325,19 @@ def main() -> None:
                 "path": "start",
                 "icon": "mdi:robot-vacuum",
                 "type": "sections",
+                "max_columns": 3,
+                "sections": overview,
+            },
+            {
+                "title": "Einstellungen",
+                "path": "einstellungen",
+                "icon": "mdi:cog-outline",
+                "type": "sections",
+                "subview": True,
+                "back_path": f"/{URL_PATH}/start",
                 "max_columns": 4,
-                "sections": sections,
-            }
+                "sections": settings_sections,
+            },
         ],
     }
 

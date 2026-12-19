@@ -594,3 +594,64 @@ async def test_ask_after_days_per_room(hass: HomeAssistant) -> None:
     manager = hass.data[DOMAIN][DATA_MANAGERS][entry.entry_id]
     assert manager.get_room_ask_after_days("Kitchen") == 1
     assert manager.get_room_ask_after_days("Hall") == 2
+
+
+async def test_settings_for_all_rooms_with_exceptions(hass: HomeAssistant) -> None:
+    entry, manager = await _setup(hass)
+    own = "switch.vacuum_room_scheduler_kitchen_own_settings"
+    assert hass.states.get(own).state == "off"
+
+    # Changing the setting for all rooms changes every room without its own.
+    await _service(hass, "number", "set_value", "number.vacuum_room_scheduler_all_rooms_interval", value=4)
+    await _service(hass, "select", "select_option", "select.vacuum_room_scheduler_all_rooms_cleaning", option="vacuum")
+    assert hass.states.get(KITCHEN_INTERVAL).state == "4"
+    assert manager.get_room_mode("Hall") == "vacuum"
+
+    # Changing a room's own value gives it its own settings, the others stay.
+    await _service(hass, "number", "set_value", KITCHEN_INTERVAL, value=2)
+    assert hass.states.get(own).state == "on"
+    assert manager.get_room_interval_days("Hall") == 4
+    await _service(hass, "number", "set_value", "number.vacuum_room_scheduler_all_rooms_interval", value=6)
+    assert manager.get_room_interval_days("Kitchen") == 2
+    assert manager.get_room_interval_days("Hall") == 6
+
+    # Survives a reload; switching it off follows all rooms again.
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    manager = hass.data[DOMAIN][DATA_MANAGERS][entry.entry_id]
+    assert manager.get_room_interval_days("Kitchen") == 2
+    await _service(hass, "switch", "turn_off", own)
+    assert manager.get_room_interval_days("Kitchen") == 6
+
+
+async def test_per_room_values_become_defaults_and_exceptions(
+    hass: HomeAssistant, hass_storage
+) -> None:
+    entry = _entry(rooms=[
+        {"name": "Kitchen", "segment_id": 16},
+        {"name": "Hall", "segment_id": 17},
+        {"name": "Bath", "segment_id": 18},
+    ])
+    hass_storage[f"{DOMAIN}_{entry.entry_id}"] = {
+        "version": 1,
+        "key": f"{DOMAIN}_{entry.entry_id}",
+        "data": {
+            "room_interval_days": {"Kitchen": 1, "Hall": 3, "Bath": 1},
+            "room_when_home": {"Bath": "wait"},
+            "ask_after_days": 2,
+        },
+    }
+    hass.states.async_set(PRESENCE, "on")
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    manager = hass.data[DOMAIN][DATA_MANAGERS][entry.entry_id]
+
+    assert manager.get_default("interval") == 1
+    assert manager.get_default("when_home") == "ask"
+    assert not manager.room_has_own_settings("Kitchen")
+    assert manager.room_has_own_settings("Hall")
+    assert manager.room_has_own_settings("Bath")
+    assert manager.get_room_interval_days("Hall") == 3
+    assert manager.get_room_when_home_option("Bath") == "wait"
+    assert manager.get_room_interval_days("Bath") == 1

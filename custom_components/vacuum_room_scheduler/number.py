@@ -31,7 +31,8 @@ async def async_setup_entry(
     if manager is None:
         return
     async_add_entities(
-        [RoomIntervalNumber(manager, room) for room in manager.rooms]
+        [DefaultNumber(manager, "interval"), DefaultNumber(manager, "ask_after")]
+        + [RoomIntervalNumber(manager, room) for room in manager.rooms]
         + [RoomAskAfterDaysNumber(manager, room) for room in manager.rooms]
     )
 
@@ -100,3 +101,34 @@ class RoomAskAfterDaysNumber(VacuumRoomSchedulerEntity, NumberEntity):
     async def async_set_native_value(self, value: float) -> None:
         """Change the days."""
         await self._manager.async_set_room_ask_after_days(self._room, round(value))
+
+
+class DefaultNumber(VacuumRoomSchedulerEntity, NumberEntity):
+    """A number setting for all rooms without their own settings."""
+
+    _attr_mode = NumberMode.BOX
+    _attr_native_step = 1
+    _attr_native_unit_of_measurement = UnitOfTime.DAYS
+
+    def __init__(self, manager: VacuumRoomSchedulerManager, key: str) -> None:
+        """Initialize the number."""
+        super().__init__(manager, f"default_{key}")
+        self._key = key
+        self._attr_translation_key = f"default_{key}"
+        if key == "interval":
+            self._attr_icon = "mdi:calendar-sync"
+            self._attr_native_min_value = ROOM_INTERVAL_MIN_DAYS
+            self._attr_native_max_value = ROOM_INTERVAL_MAX_DAYS
+        else:
+            self._attr_icon = "mdi:cellphone-message"
+            self._attr_native_min_value = ASK_AFTER_MIN_DAYS
+            self._attr_native_max_value = ASK_AFTER_MAX_DAYS
+
+    @property
+    def native_value(self) -> int:
+        """Return the setting."""
+        return self._manager.get_default(self._key)
+
+    async def async_set_native_value(self, value: float) -> None:
+        """Change the setting."""
+        await self._manager.async_set_default(self._key, round(value))

@@ -27,7 +27,10 @@ async def async_setup_entry(
     manager = hass.data[DOMAIN][DATA_MANAGERS].get(entry.entry_id)
     if manager is None:
         return
-    entities: list[SelectEntity] = []
+    entities: list[SelectEntity] = [
+        DefaultSelect(manager, "mode", ROOM_MODE_OPTIONS, "mdi:robot-vacuum-variant"),
+        DefaultSelect(manager, "when_home", WHEN_HOME_OPTIONS, "mdi:home-account"),
+    ]
     for room in manager.rooms:
         entities.append(RoomModeSelect(manager, room))
         entities.append(RoomWhenHomeSelect(manager, room))
@@ -162,3 +165,30 @@ class SegmentAreaSelect(VacuumRoomSchedulerEntity, SelectEntity):
         if option != SEGMENT_UNASSIGNED and area_id is None:
             raise ValueError(f"Unknown room {option}")
         await self._manager.async_assign_segment(self._segment_id, area_id)
+
+
+class DefaultSelect(VacuumRoomSchedulerEntity, SelectEntity):
+    """A choice for all rooms without their own settings."""
+
+    def __init__(
+        self,
+        manager: VacuumRoomSchedulerManager,
+        key: str,
+        options: list[str],
+        icon: str,
+    ) -> None:
+        """Initialize the select."""
+        super().__init__(manager, f"default_{key}")
+        self._key = key
+        self._attr_options = options
+        self._attr_icon = icon
+        self._attr_translation_key = f"default_{key}"
+
+    @property
+    def current_option(self) -> str:
+        """Return the setting."""
+        return self._manager.get_default(self._key)
+
+    async def async_select_option(self, option: str) -> None:
+        """Change the setting."""
+        await self._manager.async_set_default(self._key, option)

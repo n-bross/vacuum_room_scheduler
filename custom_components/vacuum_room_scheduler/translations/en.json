@@ -142,6 +142,9 @@
       },
       "vacation_mode": {
         "name": "Vacation mode"
+      },
+      "room_own_settings": {
+        "name": "{room} own settings"
       }
     },
     "select": {
@@ -167,6 +170,23 @@
         "state": {
           "none": "Not assigned"
         }
+      },
+      "default_mode": {
+        "name": "All rooms cleaning",
+        "state": {
+          "both": "Vacuum and mop",
+          "vacuum": "Vacuum only",
+          "mop": "Mop only",
+          "off": "Off"
+        }
+      },
+      "default_when_home": {
+        "name": "All rooms when someone is home",
+        "state": {
+          "ask": "Wait, ask after a few days",
+          "wait": "Wait until nobody is home",
+          "clean": "Clean anyway"
+        }
       }
     },
     "button": {
@@ -180,6 +200,12 @@
       },
       "ask_after_days": {
         "name": "{room} ask after days"
+      },
+      "default_interval": {
+        "name": "All rooms interval"
+      },
+      "default_ask_after": {
+        "name": "All rooms ask after days"
       }
     }
   },

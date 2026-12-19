@@ -48,7 +48,11 @@ async def async_setup_entry(
     manager = hass.data[DOMAIN][DATA_MANAGERS].get(entry.entry_id)
     if manager is None:
         return
-    async_add_entities(VacuumRoomSchedulerSwitch(manager, spec) for spec in SWITCHES)
+    entities: list[SwitchEntity] = [
+        VacuumRoomSchedulerSwitch(manager, spec) for spec in SWITCHES
+    ]
+    entities.extend(RoomOwnSettingsSwitch(manager, room) for room in manager.rooms)
+    async_add_entities(entities)
 
 
 class VacuumRoomSchedulerSwitch(VacuumRoomSchedulerEntity, SwitchEntity):
@@ -73,3 +77,29 @@ class VacuumRoomSchedulerSwitch(VacuumRoomSchedulerEntity, SwitchEntity):
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn the control off."""
         await self._spec.set_on(self._manager, False)
+
+
+class RoomOwnSettingsSwitch(VacuumRoomSchedulerEntity, SwitchEntity):
+    """Off: the room follows the settings for all rooms. On: its own settings."""
+
+    _attr_translation_key = "room_own_settings"
+    _attr_icon = "mdi:tune-variant"
+
+    def __init__(self, manager: VacuumRoomSchedulerManager, room: str) -> None:
+        """Initialize the switch."""
+        super().__init__(manager, f"{room}_own_settings")
+        self._room = room
+        self._attr_translation_placeholders = {"room": room}
+
+    @property
+    def is_on(self) -> bool:
+        """Return whether the room has its own settings."""
+        return self._manager.room_has_own_settings(self._room)
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Give the room its own settings, starting from the current ones."""
+        await self._manager.async_set_room_own_settings(self._room, True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Let the room follow the settings for all rooms again."""
+        await self._manager.async_set_room_own_settings(self._room, False)

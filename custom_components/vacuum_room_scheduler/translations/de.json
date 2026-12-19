@@ -142,6 +142,9 @@
       },
       "vacation_mode": {
         "name": "Urlaubsmodus"
+      },
+      "room_own_settings": {
+        "name": "{room} eigene Einstellungen"
       }
     },
     "select": {
@@ -167,6 +170,23 @@
         "state": {
           "none": "Nicht zugewiesen"
         }
+      },
+      "default_mode": {
+        "name": "Alle Räume: Reinigung",
+        "state": {
+          "both": "Saugen und Wischen",
+          "vacuum": "Nur saugen",
+          "mop": "Nur wischen",
+          "off": "Aus"
+        }
+      },
+      "default_when_home": {
+        "name": "Alle Räume: wenn jemand da ist",
+        "state": {
+          "ask": "Warten, nach ein paar Tagen nachfragen",
+          "wait": "Warten, bis niemand da ist",
+          "clean": "Trotzdem reinigen"
+        }
       }
     },
     "button": {
@@ -180,6 +200,12 @@
       },
       "ask_after_days": {
         "name": "{room} nachfragen nach Tagen"
+      },
+      "default_interval": {
+        "name": "Alle Räume: Intervall"
+      },
+      "default_ask_after": {
+        "name": "Alle Räume: nachfragen nach Tagen"
       }
     }
   },

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, time
@@ -421,6 +422,14 @@ class VacuumRoomSchedulerManager:
         # per room, else the default (the old global setting, if any).
         self.ask_after_days: int = DEFAULT_ASK_AFTER_DAYS
         self._room_ask_after_days: dict[str, int] = {}
+        # Settings for every room; a room in _room_custom uses its own values.
+        self._defaults: dict[str, Any] = {
+            "interval": _clamp_interval(self.vacuum_interval_days),
+            "mode": ROOM_MODE_BOTH,
+            "when_home": WHEN_HOME_ASK,
+            "ask_after": DEFAULT_ASK_AFTER_DAYS,
+        }
+        self._room_custom: set[str] = set()
         # task key -> when a never-cleaned task was first seen due.
         self._due_since: dict[str, str] = {}
         # room -> one of WHEN_HOME_OPTIONS (absent means WHEN_HOME_ASK).
@@ -679,7 +688,6 @@ class VacuumRoomSchedulerManager:
                 room: mode
                 for room, mode in raw_modes.items()
                 if room in self.rooms and mode in ROOM_MODE_OPTIONS
-                and mode != ROOM_MODE_BOTH
             }
         if "room_interval_days" not in data:
             self._migrate_room_intervals(data.get("room_intervals", {}))
@@ -706,8 +714,11 @@ class VacuumRoomSchedulerManager:
                 for room, option in raw_when_home.items()
                 if room in self.rooms
                 and option in WHEN_HOME_OPTIONS
-                and option != WHEN_HOME_ASK
             }
+        if isinstance(data.get("defaults"), dict):
+            self._load_defaults(data["defaults"], data.get("room_custom", []))
+        else:
+            self._migrate_to_defaults()
         raw_asks = data.get("asks", {})
         if isinstance(raw_asks, dict):
             self._asks = {
@@ -744,6 +755,8 @@ class VacuumRoomSchedulerManager:
                 "vacation_mode": self.vacation_mode,
                 "ask_after_days": self.ask_after_days,
                 "room_ask_after_days": self._room_ask_after_days,
+                "defaults": self._defaults,
+                "room_custom": sorted(self._room_custom),
                 "due_since": self._due_since,
                 "room_when_home": self._room_when_home,
                 "asks": self._asks,
@@ -786,32 +799,117 @@ class VacuumRoomSchedulerManager:
         """Return the effective interval in days, or None if never cleaned."""
         return self._effective_interval_days(room, mode)
 
+    def _own(self, room: str, values: dict[str, Any], key: str) -> Any:
+        """Return a room's own value if it has its own settings, else the default."""
+        if room in self._room_custom and room in values:
+            return values[room]
+        return self._defaults[key]
+
+    def room_has_own_settings(self, room: str) -> bool:
+        """Return True if the room does not follow the settings for all rooms."""
+        return room in self._room_custom
+
+    async def async_set_room_own_settings(self, room: str, enabled: bool) -> None:
+        """Let a room use its own settings (starting from the current ones) or the defaults."""
+        if enabled:
+            self._make_room_custom(room)
+        else:
+            self._room_custom.discard(room)
+        await self._async_save_state()
+
+    def _make_room_custom(self, room: str) -> None:
+        """Give a room its own settings, starting from what is in force now."""
+        if room in self._room_custom:
+            return
+        self._room_interval_days[room] = self.get_room_interval_days(room)
+        self._room_modes[room] = self.get_room_mode(room)
+        self._room_when_home[room] = self.get_room_when_home_option(room)
+        self._room_ask_after_days[room] = self.get_room_ask_after_days(room)
+        self._room_custom.add(room)
+
+    def get_default(self, key: str) -> Any:
+        """Return a setting for all rooms (interval, mode, when_home, ask_after)."""
+        return self._defaults[key]
+
+    async def async_set_default(self, key: str, value: Any) -> None:
+        """Change a setting for all rooms that have no own settings."""
+        if key == "interval":
+            value = _clamp_interval(int(value))
+        elif key == "ask_after":
+            value = max(0, int(value))
+        elif key == "mode" and value not in ROOM_MODE_OPTIONS:
+            raise HomeAssistantError(f"Unsupported option: {value}")
+        elif key == "when_home" and value not in WHEN_HOME_OPTIONS:
+            raise HomeAssistantError(f"Unsupported option: {value}")
+        self._defaults[key] = value
+        await self._async_save_state()
+        self.hass.async_create_task(self._async_periodic_check())
+
+    def _load_defaults(self, raw: dict[str, Any], raw_custom: Any) -> None:
+        """Load the settings for all rooms and which rooms have their own."""
+        try:
+            self._defaults["interval"] = _clamp_interval(int(raw.get("interval")))
+        except (TypeError, ValueError):
+            pass
+        try:
+            self._defaults["ask_after"] = max(0, int(raw.get("ask_after")))
+        except (TypeError, ValueError):
+            pass
+        if raw.get("mode") in ROOM_MODE_OPTIONS:
+            self._defaults["mode"] = raw["mode"]
+        if raw.get("when_home") in WHEN_HOME_OPTIONS:
+            self._defaults["when_home"] = raw["when_home"]
+        if isinstance(raw_custom, list):
+            self._room_custom = {room for room in raw_custom if room in self.rooms}
+
+    def _migrate_to_defaults(self) -> None:
+        """Turn per-room settings of 1.7.0-dev into defaults plus exceptions.
+
+        The most common value becomes the setting for all rooms; a room that
+        differs anywhere keeps all its values as its own settings.
+        """
+        old = {
+            room: {
+                "interval": self._room_interval_days.get(room, self._defaults["interval"]),
+                "mode": self._room_modes.get(room, ROOM_MODE_BOTH),
+                "when_home": self._room_when_home.get(room, WHEN_HOME_ASK),
+                "ask_after": self._room_ask_after_days.get(room, self.ask_after_days),
+            }
+            for room in self.rooms
+        }
+        self._defaults["ask_after"] = self.ask_after_days
+        for key in self._defaults:
+            counts = Counter(values[key] for values in old.values())
+            if counts:
+                self._defaults[key] = counts.most_common(1)[0][0]
+        for room, values in old.items():
+            if any(values[key] != self._defaults[key] for key in values):
+                self._room_interval_days[room] = values["interval"]
+                self._room_modes[room] = values["mode"]
+                self._room_when_home[room] = values["when_home"]
+                self._room_ask_after_days[room] = values["ask_after"]
+                self._room_custom.add(room)
+
     def get_room_interval_days(self, room: str) -> int:
         """Return the room's interval setting in days (before vacation mode)."""
-        if room in self._room_interval_days:
-            return self._room_interval_days[room]
-        room_mode = self.get_room_mode(room)
-        return self._clean_interval_days(
-            CLEAN_MODE_MOP if room_mode == CLEAN_MODE_MOP else CLEAN_MODE_VACUUM
-        )
+        return self._own(room, self._room_interval_days, "interval")
 
     async def async_set_room_interval_days(self, room: str, days: int) -> None:
-        """Set every how many days a room is cleaned."""
+        """Set every how many days a room is cleaned (gives it its own settings)."""
+        self._make_room_custom(room)
         self._room_interval_days[room] = _clamp_interval(days)
         await self._async_save_state()
 
     def get_room_mode(self, room: str) -> str:
         """Return what is cleaned in a room (one of ROOM_MODE_OPTIONS)."""
-        return self._room_modes.get(room, ROOM_MODE_BOTH)
+        return self._own(room, self._room_modes, "mode")
 
     async def async_set_room_mode(self, room: str, room_mode: str) -> None:
-        """Set what is cleaned in a room."""
+        """Set what is cleaned in a room (gives it its own settings)."""
         if room_mode not in ROOM_MODE_OPTIONS:
             raise HomeAssistantError(f"Unsupported option: {room_mode}")
-        if room_mode == ROOM_MODE_BOTH:
-            self._room_modes.pop(room, None)
-        else:
-            self._room_modes[room] = room_mode
+        self._make_room_custom(room)
+        self._room_modes[room] = room_mode
         await self._async_save_state()
 
     def _migrate_room_intervals(self, raw: Any) -> None:
@@ -852,10 +950,11 @@ class VacuumRoomSchedulerManager:
 
     def get_room_ask_after_days(self, room: str) -> int:
         """Return how long a due room waits for an empty home before asking."""
-        return self._room_ask_after_days.get(room, self.ask_after_days)
+        return self._own(room, self._room_ask_after_days, "ask_after")
 
     async def async_set_room_ask_after_days(self, room: str, days: int) -> None:
         """Set how long a due room waits for an empty home before asking."""
+        self._make_room_custom(room)
         self._room_ask_after_days[room] = max(0, int(days))
         await self._async_save_state()
         self.hass.async_create_task(self._async_periodic_check())
@@ -881,16 +980,14 @@ class VacuumRoomSchedulerManager:
 
     def get_room_when_home_option(self, room: str) -> str:
         """Return what to do with a due room while someone is home."""
-        return self._room_when_home.get(room, WHEN_HOME_ASK)
+        return self._own(room, self._room_when_home, "when_home")
 
     async def async_set_room_when_home_option(self, room: str, option: str) -> None:
         """Set what to do with a due room while someone is home."""
         if option not in WHEN_HOME_OPTIONS:
             raise HomeAssistantError(f"Unsupported option: {option}")
-        if option == WHEN_HOME_ASK:
-            self._room_when_home.pop(room, None)
-        else:
-            self._room_when_home[room] = option
+        self._make_room_custom(room)
+        self._room_when_home[room] = option
         await self._async_save_state()
         if option == WHEN_HOME_CLEAN:
             self.hass.async_create_task(self._async_periodic_check())
