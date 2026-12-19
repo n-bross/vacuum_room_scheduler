@@ -543,8 +543,8 @@ async def test_phone_asks_only_after_days_of_someone_home(hass: HomeAssistant) -
     notify = async_mock_service(hass, "notify", "mobile_app_phone")
     _entry_, manager = await _setup(hass, notify_service="notify.mobile_app_phone")
     now = dt_util.now()
-    assert manager.ask_after_days == 2
-    assert hass.states.get("number.vacuum_room_scheduler_ask_after_days_without_cleaning").state == "2"
+    assert manager.get_room_ask_after_days("Kitchen") == 2
+    assert hass.states.get("number.vacuum_room_scheduler_kitchen_ask_after_days").state == "2"
 
     # Just became due while someone is home: no question, wait for an empty home.
     _mark_cleaned(manager, "Kitchen", "vacuum", 1.2)
@@ -570,3 +570,27 @@ async def test_phone_asks_only_after_days_of_someone_home(hass: HomeAssistant) -
     await manager._async_periodic_check()
     assert "Hall::vacuum" in manager._due_since
     assert len(_asks(notify)) == 2
+
+
+@pytest.mark.ask_delay
+async def test_ask_after_days_per_room(hass: HomeAssistant) -> None:
+    notify = async_mock_service(hass, "notify", "mobile_app_phone")
+    entry, manager = await _setup(hass, notify_service="notify.mobile_app_phone")
+    for room in ("Kitchen", "Hall"):
+        for mode in ("vacuum", "mop"):
+            _mark_cleaned(manager, room, mode, 2.5)  # 1.5 days overdue
+
+    await manager._async_periodic_check()
+    assert _asks(notify) == []
+
+    # Kitchen asks right away, Hall keeps waiting.
+    await _service(hass, "number", "set_value", "number.vacuum_room_scheduler_kitchen_ask_after_days", value=1)
+    await manager._async_periodic_check()
+    asks = _asks(notify)
+    assert asks and all("Kitchen" in call.data["message"] for call in asks)
+
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    manager = hass.data[DOMAIN][DATA_MANAGERS][entry.entry_id]
+    assert manager.get_room_ask_after_days("Kitchen") == 1
+    assert manager.get_room_ask_after_days("Hall") == 2

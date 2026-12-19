@@ -31,8 +31,8 @@ async def async_setup_entry(
     if manager is None:
         return
     async_add_entities(
-        [AskAfterDaysNumber(manager)]
-        + [RoomIntervalNumber(manager, room) for room in manager.rooms]
+        [RoomIntervalNumber(manager, room) for room in manager.rooms]
+        + [RoomAskAfterDaysNumber(manager, room) for room in manager.rooms]
     )
 
 
@@ -75,7 +75,7 @@ class RoomIntervalNumber(VacuumRoomSchedulerEntity, NumberEntity):
         await self._manager.async_set_room_interval_days(self._room, round(value))
 
 
-class AskAfterDaysNumber(VacuumRoomSchedulerEntity, NumberEntity):
+class RoomAskAfterDaysNumber(VacuumRoomSchedulerEntity, NumberEntity):
     """Days a due room waits for an empty home before the phone asks."""
 
     _attr_translation_key = "ask_after_days"
@@ -86,15 +86,17 @@ class AskAfterDaysNumber(VacuumRoomSchedulerEntity, NumberEntity):
     _attr_native_step = 1
     _attr_native_unit_of_measurement = UnitOfTime.DAYS
 
-    def __init__(self, manager: VacuumRoomSchedulerManager) -> None:
+    def __init__(self, manager: VacuumRoomSchedulerManager, room: str) -> None:
         """Initialize the number."""
-        super().__init__(manager, "ask_after_days")
+        super().__init__(manager, f"{room}_room_ask_after_days")
+        self._room = room
+        self._attr_translation_placeholders = {"room": room}
 
     @property
     def native_value(self) -> int:
         """Return the days."""
-        return self._manager.ask_after_days
+        return self._manager.get_room_ask_after_days(self._room)
 
     async def async_set_native_value(self, value: float) -> None:
         """Change the days."""
-        await self._manager.async_set_ask_after_days(round(value))
+        await self._manager.async_set_room_ask_after_days(self._room, round(value))

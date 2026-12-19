@@ -179,7 +179,7 @@
         "name": "{room} Intervall"
       },
       "ask_after_days": {
-        "name": "Nachfragen nach … Tagen ohne Reinigung"
+        "name": "{room} nachfragen nach Tagen"
       }
     }
   },

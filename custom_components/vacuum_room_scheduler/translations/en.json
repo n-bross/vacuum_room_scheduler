@@ -179,7 +179,7 @@
         "name": "{room} interval"
       },
       "ask_after_days": {
-        "name": "Ask after days without cleaning"
+        "name": "{room} ask after days"
       }
     }
   },

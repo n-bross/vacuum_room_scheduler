@@ -287,7 +287,9 @@ def _remove_retired_entities(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Drop entities of earlier versions (per-mode interval selects)."""
     registry = er.async_get(hass)
     for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
-        if entity.unique_id.endswith(("_vacuum_interval", "_mop_interval")):
+        if entity.unique_id.endswith(("_vacuum_interval", "_mop_interval")) or (
+            entity.unique_id == f"{entry.entry_id}_ask_after_days"
+        ):
             registry.async_remove(entity.entity_id)
 
 
@@ -415,8 +417,10 @@ class VacuumRoomSchedulerManager:
         # Runtime controls, changed from the switch/select entities.
         self.automation_enabled: bool = True
         self.vacation_mode: bool = False
-        # Days a due "ask" room waits for an empty home before the phone asks.
+        # Days a due "ask" room waits for an empty home before the phone asks:
+        # per room, else the default (the old global setting, if any).
         self.ask_after_days: int = DEFAULT_ASK_AFTER_DAYS
+        self._room_ask_after_days: dict[str, int] = {}
         # task key -> when a never-cleaned task was first seen due.
         self._due_since: dict[str, str] = {}
         # room -> one of WHEN_HOME_OPTIONS (absent means WHEN_HOME_ASK).
@@ -685,6 +689,13 @@ class VacuumRoomSchedulerManager:
             self.ask_after_days = int(data.get("ask_after_days", DEFAULT_ASK_AFTER_DAYS))
         except (TypeError, ValueError):
             self.ask_after_days = DEFAULT_ASK_AFTER_DAYS
+        raw_room_ask = data.get("room_ask_after_days", {})
+        if isinstance(raw_room_ask, dict):
+            for room, days in raw_room_ask.items():
+                try:
+                    self._room_ask_after_days[str(room)] = max(0, int(days))
+                except (TypeError, ValueError):
+                    continue
         raw_due_since = data.get("due_since", {})
         if isinstance(raw_due_since, dict):
             self._due_since = {str(k): str(v) for k, v in raw_due_since.items()}
@@ -732,6 +743,7 @@ class VacuumRoomSchedulerManager:
                 "automation_enabled": self.automation_enabled,
                 "vacation_mode": self.vacation_mode,
                 "ask_after_days": self.ask_after_days,
+                "room_ask_after_days": self._room_ask_after_days,
                 "due_since": self._due_since,
                 "room_when_home": self._room_when_home,
                 "asks": self._asks,
@@ -838,9 +850,13 @@ class VacuumRoomSchedulerManager:
         if enabled:
             self.hass.async_create_task(self._async_periodic_check())
 
-    async def async_set_ask_after_days(self, days: int) -> None:
+    def get_room_ask_after_days(self, room: str) -> int:
+        """Return how long a due room waits for an empty home before asking."""
+        return self._room_ask_after_days.get(room, self.ask_after_days)
+
+    async def async_set_room_ask_after_days(self, room: str, days: int) -> None:
         """Set how long a due room waits for an empty home before asking."""
-        self.ask_after_days = max(0, int(days))
+        self._room_ask_after_days[room] = max(0, int(days))
         await self._async_save_state()
         self.hass.async_create_task(self._async_periodic_check())
 
@@ -855,7 +871,7 @@ class VacuumRoomSchedulerManager:
     def _ask_time(self, room: str, mode: str, now: datetime, interval: int) -> datetime:
         """Return from when the phone may ask about a due task while someone is home."""
         return self._due_since_time(room, mode, now, interval) + timedelta(
-            days=self.ask_after_days
+            days=self.get_room_ask_after_days(room)
         )
 
     async def async_set_vacation_mode(self, enabled: bool) -> None:

@@ -170,13 +170,6 @@ def main() -> None:
             tile(f"switch.{P}_automation", "Automatik", tap_action={"action": "toggle"}),
             tile(f"switch.{P}_vacation_mode", "Urlaubsmodus", tap_action={"action": "toggle"}),
             tile(
-                f"number.{P}_ask_after_days_without_cleaning",
-                "Nachfragen nach … Tagen",
-                features=[{"type": "numeric-input", "style": "buttons"}],
-                features_position="inline",
-                grid_options={"columns": 12},
-            ),
-            tile(
                 f"button.{P}_synchronize_rooms",
                 "Räume synchronisieren",
                 tap_action={
@@ -242,6 +235,13 @@ def main() -> None:
                 f"select.{P}_{slug}_when_someone_is_home",
                 "Wenn jemand da ist",
                 features=[{"type": "select-options"}],
+                features_position="inline",
+                grid_options={"columns": 12},
+            ),
+            tile(
+                f"number.{P}_{slug}_ask_after_days",
+                "Nachfragen nach … Tagen",
+                features=[{"type": "numeric-input", "style": "buttons"}],
                 features_position="inline",
                 grid_options={"columns": 12},
             ),
