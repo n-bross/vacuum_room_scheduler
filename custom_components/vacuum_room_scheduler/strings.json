@@ -157,6 +157,12 @@
           "wait": "Wait until nobody is home",
           "clean": "Clean anyway"
         }
+      },
+      "segment_area": {
+        "name": "Vacuum room {segment}",
+        "state": {
+          "none": "Not assigned"
+        }
       }
     },
     "button": {

@@ -144,7 +144,38 @@ def main() -> None:
         ],
     }
 
-    sections = [overview]
+    # Which smart-home room each room of the vacuum's map is.
+    segments = sorted(
+        (
+            s
+            for s in states
+            if s["entity_id"].startswith(f"select.{P}_")
+            and "segment_id" in s["attributes"]
+            and s["state"] != "unavailable"
+        ),
+        key=lambda s: s["attributes"]["segment_id"],
+    )
+    mapping = {
+        "type": "grid",
+        "cards": [
+            {"type": "heading", "heading": "Räume vom Sauger", "icon": "mdi:map-marker-path"},
+            *(
+                tile(
+                    s["entity_id"],
+                    s["attributes"].get("friendly_name", s["entity_id"])
+                    .removeprefix("Vacuum Room Scheduler ")
+                    .removeprefix("Vacuum room ")
+                    .removeprefix("Saugerraum "),
+                    features=[{"type": "select-options"}],
+                    features_position="inline",
+                    grid_options={"columns": 12},
+                )
+                for s in segments
+            ),
+        ],
+    }
+
+    sections = [overview, mapping]
     for slug, name in rooms:
         cards = [
             {"type": "heading", "heading": name, "icon": "mdi:floor-plan"},

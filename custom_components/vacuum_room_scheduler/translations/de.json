@@ -157,6 +157,12 @@
           "wait": "Warten, bis niemand da ist",
           "clean": "Trotzdem reinigen"
         }
+      },
+      "segment_area": {
+        "name": "Saugerraum {segment}",
+        "state": {
+          "none": "Nicht zugewiesen"
+        }
       }
     },
     "button": {

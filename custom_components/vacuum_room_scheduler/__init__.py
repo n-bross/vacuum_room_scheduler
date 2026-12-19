@@ -100,6 +100,7 @@ from .room_discovery import (
     discover_floor_area_names,
     discover_floor_area_ids,
     discover_rooms_on_same_floor,
+    discover_assignable_areas,
     discover_vacuum_segment_map,
     suggest_room_for_segment,
 )
@@ -921,6 +922,81 @@ class VacuumRoomSchedulerManager:
             self.hass.config_entries.async_update_entry(
                 self.entry, options={**self.entry.options, CONF_ROOMS: rooms}
             )
+
+    def get_vacuum_segments(self) -> dict[int, str]:
+        """Return segment id -> room name as reported by the vacuum's map."""
+        return {
+            segment_id: name
+            for name, segment_id in discover_vacuum_segment_map(
+                self.hass, self.vacuum_entity_id
+            ).items()
+        }
+
+    def get_assignable_areas(self) -> dict[str, str]:
+        """Return area id -> name of the areas a vacuum room can be assigned to."""
+        return discover_assignable_areas(self.hass, self.vacuum_entity_id)
+
+    def get_segment_room(self, segment_id: int) -> str | None:
+        """Return the configured room cleaned as the given segment."""
+        for room, configured_segment in self._configured_rooms.items():
+            if configured_segment == segment_id:
+                return room
+        return None
+
+    async def async_assign_segment(self, segment_id: int, area_id: str | None) -> None:
+        """Make a vacuum segment the room of an area, or unassign it.
+
+        The area's room is created if needed and takes this segment; any other
+        room on this segment is removed (its settings stay stored by name).
+        """
+        rooms: list[dict[str, Any]] = [
+            dict(room)
+            for room in self.config.get(CONF_ROOMS, [])
+            if isinstance(room, dict)
+        ]
+
+        def _segment(room: dict[str, Any]) -> int | None:
+            try:
+                return int(room.get(CONF_SEGMENT_ID))
+            except (TypeError, ValueError):
+                return None
+
+        target: dict[str, Any] | None = None
+        if area_id is not None:
+            areas = self.get_assignable_areas()
+            area_name = areas.get(area_id)
+            if area_name is None:
+                raise ValueError(f"Unknown area {area_id}")
+            for room in rooms:
+                if room.get(CONF_AREA_ID) == area_id:
+                    target = room
+                    break
+            else:
+                for room in rooms:
+                    if str(room.get(CONF_ROOM_NAME, "")).casefold() == area_name.casefold():
+                        target = room
+                        break
+            if target is None:
+                target = {CONF_ROOM_NAME: area_name}
+                rooms.append(target)
+            target[CONF_SEGMENT_ID] = segment_id
+            target[CONF_AREA_ID] = area_id
+
+        new_rooms = [
+            room for room in rooms if room is target or _segment(room) != segment_id
+        ]
+        if new_rooms == self.config.get(CONF_ROOMS, []):
+            return
+        _LOGGER.info(
+            "Vacuum segment %s of %s assigned to %s",
+            segment_id,
+            self.entry.entry_id,
+            target[CONF_ROOM_NAME] if target else "nothing",
+        )
+        # Options override data; the update listener reloads the entry.
+        self.hass.config_entries.async_update_entry(
+            self.entry, options={**self.entry.options, CONF_ROOMS: new_rooms}
+        )
 
     @callback
     def _create_notification(self, title: str, message: str, kind: str) -> None:

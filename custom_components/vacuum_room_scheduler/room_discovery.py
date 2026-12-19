@@ -83,6 +83,21 @@ def discover_floor_area_options(hass: HomeAssistant, entity_id: str) -> dict[str
     return options
 
 
+def discover_assignable_areas(hass: HomeAssistant, entity_id: str) -> dict[str, str]:
+    """Return area id -> name of the areas a vacuum room can be assigned to.
+
+    Areas on the vacuum's floor; all areas when no floor is known.
+    """
+    area_entries, _ = _discover_floor_area_entries(hass, entity_id)
+    if not area_entries:
+        area_entries = list(ar.async_get(hass).areas.values())
+    return {
+        area.id: (area.name or area.id).strip()
+        for area in sorted(area_entries, key=lambda item: (item.name or "").casefold())
+        if area.id
+    }
+
+
 # Preset room names of vacuum apps (Dreame, Roborock, ...) and the area names
 # they usually correspond to in a German or English Home Assistant setup.
 VACUUM_ROOM_ALIASES: dict[str, tuple[str, ...]] = {

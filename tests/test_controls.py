@@ -428,3 +428,55 @@ async def test_sync_uses_matching_area_name(hass: HomeAssistant) -> None:
         bedroom.id,
     )
     assert suggest_room_for_segment(hass, entity.entity_id, "Gym") == ("Gym", None)
+
+
+async def test_vacuum_rooms_can_be_assigned_to_areas(hass: HomeAssistant) -> None:
+    from homeassistant.helpers import area_registry as ar
+
+    areas = ar.async_get(hass)
+    bedroom = areas.async_create("Schlafzimmer")
+    entry, _manager = await _setup(hass)
+    hass.states.async_set(
+        VACUUM, "docked", _vacuum_rooms((16, "Kitchen"), (17, "Hall"), (20, "Master Bedroom"))
+    )
+    await hass.async_block_till_done()
+
+    seg = "select.vacuum_room_scheduler_vacuum_room_{}"
+    new_room = hass.states.get(seg.format("master_bedroom_20"))
+    assert new_room is not None and new_room.state == "none"
+    assert "Schlafzimmer" in new_room.attributes["options"]
+    assert hass.states.get(seg.format("kitchen_16")).state == "Kitchen"
+
+    # Assigning a new vacuum room to an area creates that room.
+    await _service(hass, "select", "select_option", seg.format("master_bedroom_20"), option="Schlafzimmer")
+    await hass.async_block_till_done()
+    assert {"name": "Schlafzimmer", "segment_id": 20, "area_id": bedroom.id} in entry.options["rooms"]
+    assert hass.states.get(seg.format("master_bedroom_20")).state == "Schlafzimmer"
+    assert hass.states.get("number.vacuum_room_scheduler_schlafzimmer_interval") is not None
+
+    # Moving the area to another vacuum room replaces that room's old assignment.
+    await _service(hass, "select", "select_option", seg.format("hall_17"), option="Schlafzimmer")
+    await hass.async_block_till_done()
+    rooms = {room["name"]: room["segment_id"] for room in entry.options["rooms"]}
+    assert rooms == {"Kitchen": 16, "Schlafzimmer": 17}
+    assert hass.states.get(seg.format("master_bedroom_20")).state == "none"
+
+    # "Not assigned" removes the room from the schedule.
+    await _service(hass, "select", "select_option", seg.format("kitchen_16"), option="none")
+    await hass.async_block_till_done()
+    assert [room["name"] for room in entry.options["rooms"]] == ["Schlafzimmer"]
+
+
+async def test_vacuum_room_select_appears_when_map_loads(hass: HomeAssistant) -> None:
+    await _setup(hass)
+    entity_id = "select.vacuum_room_scheduler_vacuum_room_balcony_30"
+    assert hass.states.get(entity_id) is None
+
+    hass.states.async_set(VACUUM, "docked", _vacuum_rooms((16, "Kitchen"), (30, "Balcony")))
+    await hass.async_block_till_done()
+    assert hass.states.get(entity_id).state == "none"
+
+    # Gone from the map: unavailable instead of offering a room the robot lacks.
+    hass.states.async_set(VACUUM, "docked", _vacuum_rooms((16, "Kitchen")))
+    await hass.async_block_till_done()
+    assert hass.states.get(entity_id).state == "unavailable"

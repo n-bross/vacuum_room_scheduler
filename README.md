@@ -36,6 +36,7 @@ The integration device gets these entities, so everything can be changed with on
 - `number.…_<room>_interval`: per room every how many days (1-30) it is cleaned, vacuum and mop together. Defaults to the vacuum interval from the settings.
 - `select.…_<room>_cleaning`: per room vacuum and mop (default), vacuum only, mop only, or off. If the vacuum has a `select.<vacuum>_cleaning_mode` entity (e.g. Dreame), it is switched to the matching mode before each start.
 - `button.…_synchronize_rooms`: takes over rooms that are new on the vacuum's map (named after the matching Home Assistant area when possible, e.g. "Master Bedroom" -> "Schlafzimmer"). Rooms that are no longer on the map are reported and skipped until they are back.
+- `select.…_vacuum_room_<name>_<id>`: one per room on the vacuum's map. Pick the Home Assistant area it belongs to, or "Not assigned" to leave it out. Moving an area to another vacuum room keeps its settings. New map rooms get their select automatically.
 - `sensor.…_status`: what is happening right now (automation off, cleaning, all clean, due and waiting for your answer, due but waiting for nobody home, due but waiting for the time window, due). Attributes list due rooms and the last failure.
 
 ### Failure notifications (English)
@@ -138,6 +139,7 @@ Das Gerät der Integration bekommt diese Entitäten, alles lässt sich per Knopf
 - **<Raum> Intervall** (Zahl): pro Raum alle wie viele Tage (1-30) gereinigt wird, Saugen und Wischen zusammen. Standard ist das Saugen-Intervall aus den Einstellungen.
 - **<Raum> Reinigung** (Auswahl): pro Raum Saugen und Wischen (Standard), nur saugen, nur wischen oder aus. Hat der Saugroboter eine Entität `select.<sauger>_cleaning_mode` (z. B. Dreame), wird sie vor jedem Start passend umgestellt.
 - **Räume synchronisieren** (Knopf): übernimmt Räume, die neu in der Karte des Saugroboters sind (wenn möglich mit dem Namen des passenden Home-Assistant-Bereichs, z. B. „Master Bedroom“ -> „Schlafzimmer“). Räume, die nicht mehr in der Karte sind, werden gemeldet und übersprungen, bis sie wieder da sind.
+- **Saugerraum …** (Auswahl, je Raum der Karte): ordnet einen Raum des Saugroboters einem Home-Assistant-Bereich zu oder nimmt ihn mit „Nicht zugewiesen“ aus dem Plan. Wird ein Bereich einem anderen Raum zugeordnet, wandert er mit seinen Einstellungen dorthin. Neue Räume der Karte bekommen ihre Auswahl automatisch.
 - **Status** (Sensor): was gerade passiert (Automatik aus, reinigt, alles sauber, fällig und wartet auf deine Antwort, fällig aber wartet bis niemand zu Hause ist, fällig aber wartet auf das Zeitfenster, fällig). Die Attribute zeigen fällige Räume und den letzten Fehler.
 
 ### Benachrichtigung bei Fehlern (Deutsch)

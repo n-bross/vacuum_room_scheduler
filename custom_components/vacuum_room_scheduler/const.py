@@ -59,6 +59,9 @@ ROBOT_CLEANING_MODE = {
     ROOM_MODE_MOP: "mopping",
 }
 
+# Option of a vacuum-room select when the room is not used by the scheduler.
+SEGMENT_UNASSIGNED = "none"
+
 # What to do with a due room while someone is home (per-room select).
 WHEN_HOME_ASK = "ask"
 WHEN_HOME_WAIT = "wait"
