@@ -57,6 +57,7 @@ from .const import (
     CONF_PRESENCE_ENTITY_ID,
     CONF_ROOM_NAME,
     CONF_ROOMS,
+    DEFAULT_ASK_AFTER_DAYS,
     CONF_SEGMENT_ID,
     CONF_TTS_ENTITY_ID,
     CONF_TTS_SERVICE,
@@ -414,6 +415,10 @@ class VacuumRoomSchedulerManager:
         # Runtime controls, changed from the switch/select entities.
         self.automation_enabled: bool = True
         self.vacation_mode: bool = False
+        # Days a due "ask" room waits for an empty home before the phone asks.
+        self.ask_after_days: int = DEFAULT_ASK_AFTER_DAYS
+        # task key -> when a never-cleaned task was first seen due.
+        self._due_since: dict[str, str] = {}
         # room -> one of WHEN_HOME_OPTIONS (absent means WHEN_HOME_ASK).
         self._room_when_home: dict[str, str] = {}
         # Open phone questions: token -> task key.
@@ -676,6 +681,13 @@ class VacuumRoomSchedulerManager:
             self._migrate_room_intervals(data.get("room_intervals", {}))
         self.automation_enabled = bool(data.get("automation_enabled", True))
         self.vacation_mode = bool(data.get("vacation_mode", False))
+        try:
+            self.ask_after_days = int(data.get("ask_after_days", DEFAULT_ASK_AFTER_DAYS))
+        except (TypeError, ValueError):
+            self.ask_after_days = DEFAULT_ASK_AFTER_DAYS
+        raw_due_since = data.get("due_since", {})
+        if isinstance(raw_due_since, dict):
+            self._due_since = {str(k): str(v) for k, v in raw_due_since.items()}
         raw_when_home = data.get("room_when_home", {})
         if isinstance(raw_when_home, dict):
             self._room_when_home = {
@@ -719,6 +731,8 @@ class VacuumRoomSchedulerManager:
                 "room_modes": self._room_modes,
                 "automation_enabled": self.automation_enabled,
                 "vacation_mode": self.vacation_mode,
+                "ask_after_days": self.ask_after_days,
+                "due_since": self._due_since,
                 "room_when_home": self._room_when_home,
                 "asks": self._asks,
                 "last_failure": self._last_failure,
@@ -823,6 +837,26 @@ class VacuumRoomSchedulerManager:
         await self._async_save_state()
         if enabled:
             self.hass.async_create_task(self._async_periodic_check())
+
+    async def async_set_ask_after_days(self, days: int) -> None:
+        """Set how long a due room waits for an empty home before asking."""
+        self.ask_after_days = max(0, int(days))
+        await self._async_save_state()
+        self.hass.async_create_task(self._async_periodic_check())
+
+    def _due_since_time(self, room: str, mode: str, now: datetime, interval: int) -> datetime:
+        """Return since when a due room/mode task has been due."""
+        task_key = _task_key(room, mode)
+        last_cleaned = _parse_datetime(self._last_cleaned.get(task_key))
+        if last_cleaned is not None:
+            return last_cleaned + timedelta(days=interval)
+        return _parse_datetime(self._due_since.get(task_key)) or now
+
+    def _ask_time(self, room: str, mode: str, now: datetime, interval: int) -> datetime:
+        """Return from when the phone may ask about a due task while someone is home."""
+        return self._due_since_time(room, mode, now, interval) + timedelta(
+            days=self.ask_after_days
+        )
 
     async def async_set_vacation_mode(self, enabled: bool) -> None:
         """Turn vacation mode (much longer intervals, no prompts) on or off."""
@@ -1043,7 +1077,8 @@ class VacuumRoomSchedulerManager:
         Each entry: room, modes (vacuum/mop), action and at (when it happens,
         None while that depends on nobody being home). Actions: clean (starts
         by itself), ask (phone question), answer (question open), wait_home
-        (waits until nobody is home) and planned (not due yet, at = due date).
+        (waits until nobody is home; ask_at says when the phone will ask if
+        someone is still home then) and planned (not due yet, at = due date).
         """
         now = now or dt_util.now()
         missing = set(self.get_rooms_missing_on_map())
@@ -1100,14 +1135,22 @@ class VacuumRoomSchedulerManager:
                 return latest
 
             when_home = self.get_room_when_home_option(room)
-            entry: dict[str, Any] = {"room": room, "modes": due_modes}
+            entry: dict[str, Any] = {"room": room, "modes": due_modes, "ask_at": None}
             if someone_home and when_home != WHEN_HOME_CLEAN:
+                ask_at = min(
+                    self._ask_time(room, mode, now, self._effective_interval_days(room, mode) or 1)
+                    for mode in due_modes
+                )
                 if any(_task_key(room, mode) in open_asks for mode in due_modes):
                     entry.update(action="answer", at=None)
-                elif when_home == WHEN_HOME_ASK and not self.vacation_mode:
+                elif when_home != WHEN_HOME_ASK or self.vacation_mode:
+                    entry.update(action="wait_home", at=None)
+                elif ask_at <= now:
                     entry.update(action="ask", at=_after(self._last_prompted))
                 else:
-                    entry.update(action="wait_home", at=None)
+                    entry.update(
+                        action="wait_home", at=None, ask_at=self._next_window_start(ask_at)
+                    )
             else:
                 entry.update(action="clean", at=_after(self._last_attempted))
             plan.append(entry)
@@ -1214,12 +1257,19 @@ class VacuumRoomSchedulerManager:
                 overdue_days = self._days_since_clean(room, mode, now, interval)
                 if overdue_days < interval:
                     continue
+                if task_key not in self._last_cleaned and task_key not in self._due_since:
+                    self._due_since[task_key] = now.isoformat()
+                    await self._async_save_state()
 
                 when_home = self.get_room_when_home_option(room)
                 if someone_home and when_home != WHEN_HOME_CLEAN:
                     if self.vacation_mode:
                         continue
-                    if when_home == WHEN_HOME_ASK:
+                    # Ask only after it could not clean for a few days because
+                    # someone was always home; until then wait for an empty home.
+                    if when_home == WHEN_HOME_ASK and now >= self._ask_time(
+                        room, mode, now, interval
+                    ):
                         if self.notify_service:
                             await self._async_ask_room(room, mode, now)
                         else:
@@ -1874,6 +1924,7 @@ class VacuumRoomSchedulerManager:
             task_key = _task_key(room, mode)
             self._last_cleaned[task_key] = now
             self._last_attempted.pop(task_key, None)
+            self._due_since.pop(task_key, None)
         await self._async_save_state()
 
     def _active_room_modes_from_state(self, state: State) -> set[tuple[str, str]]:

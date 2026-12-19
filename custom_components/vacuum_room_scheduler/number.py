@@ -11,6 +11,8 @@ from homeassistant.core import HomeAssistant
 
 from . import VacuumRoomSchedulerManager
 from .const import (
+    ASK_AFTER_MAX_DAYS,
+    ASK_AFTER_MIN_DAYS,
     DATA_MANAGERS,
     DOMAIN,
     ROOM_INTERVAL_MAX_DAYS,
@@ -28,7 +30,10 @@ async def async_setup_entry(
     manager = hass.data[DOMAIN][DATA_MANAGERS].get(entry.entry_id)
     if manager is None:
         return
-    async_add_entities(RoomIntervalNumber(manager, room) for room in manager.rooms)
+    async_add_entities(
+        [AskAfterDaysNumber(manager)]
+        + [RoomIntervalNumber(manager, room) for room in manager.rooms]
+    )
 
 
 class RoomIntervalNumber(VacuumRoomSchedulerEntity, NumberEntity):
@@ -68,3 +73,28 @@ class RoomIntervalNumber(VacuumRoomSchedulerEntity, NumberEntity):
     async def async_set_native_value(self, value: float) -> None:
         """Change the interval."""
         await self._manager.async_set_room_interval_days(self._room, round(value))
+
+
+class AskAfterDaysNumber(VacuumRoomSchedulerEntity, NumberEntity):
+    """Days a due room waits for an empty home before the phone asks."""
+
+    _attr_translation_key = "ask_after_days"
+    _attr_icon = "mdi:cellphone-message"
+    _attr_mode = NumberMode.BOX
+    _attr_native_min_value = ASK_AFTER_MIN_DAYS
+    _attr_native_max_value = ASK_AFTER_MAX_DAYS
+    _attr_native_step = 1
+    _attr_native_unit_of_measurement = UnitOfTime.DAYS
+
+    def __init__(self, manager: VacuumRoomSchedulerManager) -> None:
+        """Initialize the number."""
+        super().__init__(manager, "ask_after_days")
+
+    @property
+    def native_value(self) -> int:
+        """Return the days."""
+        return self._manager.ask_after_days
+
+    async def async_set_native_value(self, value: float) -> None:
+        """Change the days."""
+        await self._manager.async_set_ask_after_days(round(value))

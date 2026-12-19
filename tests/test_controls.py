@@ -482,13 +482,14 @@ async def test_vacuum_room_select_appears_when_map_loads(hass: HomeAssistant) ->
     assert hass.states.get(entity_id).state == "unavailable"
 
 
+@pytest.mark.ask_delay
 async def test_plan_explains_what_happens_next(hass: HomeAssistant) -> None:
     _entry_, manager = await _setup(hass, notify_service="notify.mobile_app_phone")
     async_mock_service(hass, "notify", "mobile_app_phone")
     now = dt_util.now()
-    # Kitchen is due for both, Hall was cleaned yesterday (due again in 2 days).
-    _mark_cleaned(manager, "Kitchen", "vacuum", 3)
-    _mark_cleaned(manager, "Kitchen", "mop", 3)
+    # Kitchen is due for both (since 3 days), Hall was cleaned recently.
+    _mark_cleaned(manager, "Kitchen", "vacuum", 4)
+    _mark_cleaned(manager, "Kitchen", "mop", 4)
     _mark_cleaned(manager, "Hall", "vacuum", 0.5)
     _mark_cleaned(manager, "Hall", "mop", 0.5)
     await manager.async_set_room_interval_days("Hall", 2)
@@ -534,3 +535,38 @@ async def test_plan_waits_for_time_window(hass: HomeAssistant) -> None:
     assert first["action"] == "clean"
     assert first["at"] == start
     assert manager.get_status() == "waiting_window"
+
+
+@pytest.mark.ask_delay
+async def test_phone_asks_only_after_days_of_someone_home(hass: HomeAssistant) -> None:
+    commands = async_mock_service(hass, "vacuum", "send_command")
+    notify = async_mock_service(hass, "notify", "mobile_app_phone")
+    _entry_, manager = await _setup(hass, notify_service="notify.mobile_app_phone")
+    now = dt_util.now()
+    assert manager.ask_after_days == 2
+    assert hass.states.get("number.vacuum_room_scheduler_ask_after_days_without_cleaning").state == "2"
+
+    # Just became due while someone is home: no question, wait for an empty home.
+    _mark_cleaned(manager, "Kitchen", "vacuum", 1.2)
+    _mark_cleaned(manager, "Kitchen", "mop", 1.2)
+    _mark_cleaned(manager, "Hall", "vacuum", 0.2)
+    _mark_cleaned(manager, "Hall", "mop", 0.2)
+    await manager._async_periodic_check()
+    assert _asks(notify) == []
+    kitchen = manager.get_plan(now)[0]
+    assert kitchen["action"] == "wait_home"
+    assert kitchen["ask_at"] > now + timedelta(days=1, hours=12)
+    assert hass.states.get(STATUS).state == "waiting_presence"
+
+    # Still someone home after more than 2 days overdue: now the phone asks.
+    _mark_cleaned(manager, "Kitchen", "vacuum", 3.5)
+    _mark_cleaned(manager, "Kitchen", "mop", 3.5)
+    await manager._async_periodic_check()
+    assert len(_asks(notify)) == 2
+    assert commands == []
+
+    # Never-cleaned rooms count from when they were first seen due.
+    manager._last_cleaned.pop("Hall::vacuum")
+    await manager._async_periodic_check()
+    assert "Hall::vacuum" in manager._due_since
+    assert len(_asks(notify)) == 2

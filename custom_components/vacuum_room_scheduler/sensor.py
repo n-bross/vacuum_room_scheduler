@@ -177,7 +177,10 @@ class VacuumRoomSchedulerStatusSensor(VacuumRoomSchedulerEntity, SensorEntity):
 def _plan_attribute(manager: VacuumRoomSchedulerManager) -> list[dict[str, Any]]:
     """Return the plan with ISO timestamps, for attributes and dashboards."""
     return [
-        {**item, "at": item["at"].isoformat() if item["at"] else None}
+        {
+            key: value.isoformat() if isinstance(value, datetime) else value
+            for key, value in item.items()
+        }
         for item in manager.get_plan()
     ]
 
@@ -199,8 +202,8 @@ class VacuumRoomSchedulerNextStepSensor(VacuumRoomSchedulerEntity, SensorEntity)
         if not self._manager.automation_enabled:
             return None
         for item in self._manager.get_plan():
-            if item["at"] is not None:
-                return item["at"]
+            if (when := item["at"] or item.get("ask_at")) is not None:
+                return when
         return None
 
     @property

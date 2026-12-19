@@ -68,6 +68,12 @@ WHEN_HOME_WAIT = "wait"
 WHEN_HOME_CLEAN = "clean"
 WHEN_HOME_OPTIONS = [WHEN_HOME_ASK, WHEN_HOME_WAIT, WHEN_HOME_CLEAN]
 
+# While someone is home, a due room set to "ask" waits this many days for an
+# empty home before the phone asks (global number entity).
+DEFAULT_ASK_AFTER_DAYS = 2
+ASK_AFTER_MIN_DAYS = 0
+ASK_AFTER_MAX_DAYS = 14
+
 # Companion-app notification actions: <prefix><token>.
 EVENT_NOTIFICATION_ACTION = "mobile_app_notification_action"
 ACTION_ALLOW_PREFIX = "VRS_ALLOW_"

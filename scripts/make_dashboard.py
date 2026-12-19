@@ -87,7 +87,14 @@ class WS:
 
 
 # German explanation of the plan: which room, vacuum and/or mop, what and when.
-PLAN_TEMPLATE = """{%- set s = 'sensor.vacuum_room_scheduler_next_step' -%}
+PLAN_TEMPLATE = """{%- macro zeit(iso) -%}
+{%- set t = as_local(as_datetime(iso)) -%}
+{%- set d = (t.date() - now().date()).days -%}
+{%- if t <= now() + timedelta(minutes=1) -%}jetzt
+{%- else -%}{{ ('heute' if d == 0 else 'morgen' if d == 1 else 'am ' ~ t.strftime('%d.%m.')) ~ ' um ' ~ t.strftime('%H:%M') }}
+{%- endif -%}
+{%- endmacro -%}
+{%- set s = 'sensor.vacuum_room_scheduler_next_step' -%}
 {%- set plan = state_attr(s, 'plan') or [] -%}
 {%- if not is_state('switch.vacuum_room_scheduler_automation', 'on') -%}
 Die Automatik ist aus, es wird nichts geplant.
@@ -96,29 +103,23 @@ Keine Räume geplant.
 {%- else -%}
 **Was als Nächstes passiert**
 {% for p in plan %}
-{%- set m = p.modes | join(' + ') | replace('vacuum', 'Saugen') | replace('mop', 'Wischen') -%}
-{%- set ns = namespace(zeit='') -%}
-{%- if p.at -%}
-{%- set t = as_local(as_datetime(p.at)) -%}
-{%- set d = (t.date() - now().date()).days -%}
-{%- if t <= now() + timedelta(minutes=1) -%}{%- set ns.zeit = 'jetzt' -%}
-{%- else -%}{%- set ns.zeit = ('heute' if d == 0 else 'morgen' if d == 1 else 'am ' ~ t.strftime('%d.%m.')) ~ ' um ' ~ t.strftime('%H:%M') -%}
-{%- endif -%}
-{%- endif %}
+{%- set m = p.modes | join(' + ') | replace('vacuum', 'Saugen') | replace('mop', 'Wischen') %}
 - **{{ p.room }}** ({{ m }}): {% if p.action == 'clean' -%}
-startet {{ ns.zeit }}
+startet {{ zeit(p.at) }}
 {%- elif p.action == 'ask' -%}
-fällig, fragt {{ ns.zeit }} auf dem Handy nach
+fragt {{ zeit(p.at) }} auf dem Handy nach, weil schon länger immer jemand da war
 {%- elif p.action == 'answer' -%}
 wartet auf deine Antwort auf dem Handy
+{%- elif p.action == 'wait_home' and p.ask_at -%}
+fällig, reinigt sobald niemand da ist. Ist {{ zeit(p.ask_at) }} immer noch jemand da, fragt er auf dem Handy nach
 {%- elif p.action == 'wait_home' -%}
-fällig, wartet bis niemand da ist
+fällig, reinigt sobald niemand da ist
 {%- else -%}
-wieder fällig {{ ns.zeit }}
+wieder fällig {{ zeit(p.at) }}
 {%- endif %}
 {%- endfor %}
 
-<small>Gereinigt und gefragt wird nur zwischen {{ state_attr(s, 'window_start') }} und {{ state_attr(s, 'window_end') }} Uhr. {{ 'Gerade ist jemand da, deshalb wird vorher gefragt (je nach Raum-Einstellung).' if state_attr(s, 'someone_home') else 'Gerade ist niemand da, fällige Räume werden ohne Nachfrage gereinigt.' }}</small>
+<small>Gereinigt und gefragt wird nur zwischen {{ state_attr(s, 'window_start') }} und {{ state_attr(s, 'window_end') }} Uhr. Gerade ist {{ 'jemand' if state_attr(s, 'someone_home') else 'niemand' }} da.</small>
 {%- endif -%}"""
 
 
@@ -168,6 +169,13 @@ def main() -> None:
             {"type": "markdown", "content": PLAN_TEMPLATE, "grid_options": {"columns": 12}},
             tile(f"switch.{P}_automation", "Automatik", tap_action={"action": "toggle"}),
             tile(f"switch.{P}_vacation_mode", "Urlaubsmodus", tap_action={"action": "toggle"}),
+            tile(
+                f"number.{P}_ask_after_days_without_cleaning",
+                "Nachfragen nach … Tagen",
+                features=[{"type": "numeric-input", "style": "buttons"}],
+                features_position="inline",
+                grid_options={"columns": 12},
+            ),
             tile(
                 f"button.{P}_synchronize_rooms",
                 "Räume synchronisieren",

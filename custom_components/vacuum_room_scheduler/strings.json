@@ -157,7 +157,7 @@
       "when_home": {
         "name": "{room}: when someone is home",
         "state": {
-          "ask": "Ask on the phone",
+          "ask": "Wait, ask after a few days",
           "wait": "Wait until nobody is home",
           "clean": "Clean anyway"
         }
@@ -177,6 +177,9 @@
     "number": {
       "room_interval": {
         "name": "{room} interval"
+      },
+      "ask_after_days": {
+        "name": "Ask after days without cleaning"
       }
     }
   },
