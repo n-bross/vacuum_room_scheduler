@@ -175,6 +175,35 @@
           "clean": "Trotzdem reinigen"
         }
       }
+    },
+    "button": {
+      "sync_rooms": {
+        "name": "Räume synchronisieren"
+      }
+    }
+  },
+  "services": {
+    "handle_response": {
+      "name": "Antwort verarbeiten",
+      "description": "Gibt eine gesprochene oder getippte Antwort (jetzt, in 2 Stunden, in 3 Tagen) an den Planer weiter.",
+      "fields": {
+        "response": {
+          "name": "Antwort",
+          "description": "Zum Beispiel: jetzt, in 2 Stunden, in 3 Tagen."
+        },
+        "room": {
+          "name": "Raum",
+          "description": "Raum, für den die Antwort gilt (optional)."
+        },
+        "mode": {
+          "name": "Modus",
+          "description": "vacuum (saugen) oder mop (wischen) (optional)."
+        },
+        "entry_id": {
+          "name": "Eintrags-ID",
+          "description": "Nur für diesen Eintrag (optional)."
+        }
+      }
     }
   }
 }

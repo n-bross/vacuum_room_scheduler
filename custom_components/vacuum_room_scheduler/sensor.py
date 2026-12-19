@@ -164,6 +164,7 @@ class VacuumRoomSchedulerStatusSensor(VacuumRoomSchedulerEntity, SensorEntity):
             "due_tasks": [
                 f"{room} ({mode})" for room, mode in self._manager.get_due_tasks()
             ],
+            "rooms_missing_on_vacuum_map": self._manager.get_rooms_missing_on_map(),
             "last_failure": failure.get("message"),
             "last_failure_time": failure.get("time"),
         }

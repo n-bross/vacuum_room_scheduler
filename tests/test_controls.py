@@ -298,3 +298,73 @@ def test_notify_service_validation() -> None:
         _validate_base_input({**base, "notify_service": "my phone"})
         == "invalid_notify_service"
     )
+
+
+def _vacuum_rooms(*rooms: tuple[int, str]) -> dict:
+    return {"rooms": {"Map 1": [{"id": seg, "name": name} for seg, name in rooms]}}
+
+
+async def test_sync_button_adds_new_rooms(hass: HomeAssistant) -> None:
+    entry, _manager = await _setup(hass)
+    hass.states.async_set(
+        VACUUM, "docked", _vacuum_rooms((16, "Kitchen"), (17, "Hall"), (20, "Master Bedroom"))
+    )
+
+    await _service(hass, "button", "press", "button.vacuum_room_scheduler_synchronize_rooms")
+    await hass.async_block_till_done()
+
+    rooms = entry.options["rooms"]
+    assert {"name": "Master Bedroom", "segment_id": 20} in rooms
+    assert len(rooms) == 3
+    manager = hass.data[DOMAIN][DATA_MANAGERS][entry.entry_id]
+    assert "Master Bedroom" in manager.rooms
+    assert hass.states.get("select.vacuum_room_scheduler_master_bedroom_vacuum") is not None
+
+    # A second sync finds nothing new and does not touch the entry.
+    await _service(hass, "button", "press", "button.vacuum_room_scheduler_synchronize_rooms")
+    assert len(entry.options["rooms"]) == 3
+
+
+async def test_rooms_missing_on_map_are_skipped(hass: HomeAssistant) -> None:
+    commands = async_mock_service(hass, "vacuum", "send_command")
+    entry, manager = await _setup(hass)
+    hass.states.async_set(VACUUM, "docked", _vacuum_rooms((16, "Kitchen")))
+    await hass.async_block_till_done()
+
+    assert manager.get_rooms_missing_on_map() == ["Hall"]
+    assert all(room == "Kitchen" for room, _mode in manager.get_due_tasks())
+    assert hass.states.get(STATUS).attributes["rooms_missing_on_vacuum_map"] == ["Hall"]
+
+    # Sync reports the missing room but keeps it configured.
+    await _service(hass, "button", "press", "button.vacuum_room_scheduler_synchronize_rooms")
+    assert "rooms" not in entry.options
+
+    hass.states.async_set(PRESENCE, "off")
+    await manager.async_set_room_interval_option("Kitchen", "vacuum", "never")
+    await manager.async_set_room_interval_option("Kitchen", "mop", "never")
+    await manager._async_periodic_check()
+    assert commands == []
+
+
+async def test_sync_uses_matching_area_name(hass: HomeAssistant) -> None:
+    from homeassistant.helpers import area_registry as ar
+    from homeassistant.helpers import entity_registry as er
+    from homeassistant.helpers import floor_registry as fr
+
+    from custom_components.vacuum_room_scheduler.room_discovery import (
+        suggest_room_for_segment,
+    )
+
+    floor = fr.async_get(hass).async_create("Erdgeschoss")
+    areas = ar.async_get(hass)
+    living = areas.async_create("Wohnzimmer", floor_id=floor.floor_id)
+    bedroom = areas.async_create("Schlafzimmer", floor_id=floor.floor_id)
+    ent_reg = er.async_get(hass)
+    entity = ent_reg.async_get_or_create("vacuum", "test", "robot", suggested_object_id="robot")
+    ent_reg.async_update_entity(entity.entity_id, area_id=living.id)
+
+    assert suggest_room_for_segment(hass, entity.entity_id, "Master Bedroom") == (
+        "Schlafzimmer",
+        bedroom.id,
+    )
+    assert suggest_room_for_segment(hass, entity.entity_id, "Gym") == ("Gym", None)

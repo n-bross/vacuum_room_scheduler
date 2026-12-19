@@ -34,6 +34,7 @@ The integration device gets these entities, so everything can be changed with on
 
   When nobody is home, due rooms are always cleaned automatically (within the time window). Questions are only sent within the time window and only when the room is overdue by its interval; an open question disappears from the phone once the room gets cleaned.
 - `select.…_<room>_vacuum` / `select.…_<room>_mop`: per room how often: default (from settings), every day, every 2/3/5 days, every week, every 2 weeks, never.
+- `button.…_synchronize_rooms`: takes over rooms that are new on the vacuum's map (named after the matching Home Assistant area when possible, e.g. "Master Bedroom" -> "Schlafzimmer"). Rooms that are no longer on the map are reported and skipped until they are back.
 - `sensor.…_status`: what is happening right now (automation off, cleaning, all clean, due and waiting for your answer, due but waiting for nobody home, due but waiting for the time window, due). Attributes list due rooms and the last failure.
 
 ### Failure notifications (English)
@@ -134,6 +135,7 @@ Das Gerät der Integration bekommt diese Entitäten, alles lässt sich per Knopf
 
   Wenn niemand zu Hause ist, werden fällige Räume immer automatisch gereinigt (im Zeitfenster). Nachfragen kommen nur im Zeitfenster und nur, wenn der Raum sein Intervall überschritten hat; eine offene Nachfrage verschwindet vom Handy, sobald der Raum gereinigt wird.
 - **<Raum> saugen** / **<Raum> wischen** (Auswahl): pro Raum wie oft: Standard (aus den Einstellungen), jeden Tag, alle 2/3/5 Tage, jede Woche, alle 2 Wochen, nie.
+- **Räume synchronisieren** (Knopf): übernimmt Räume, die neu in der Karte des Saugroboters sind (wenn möglich mit dem Namen des passenden Home-Assistant-Bereichs, z. B. „Master Bedroom“ -> „Schlafzimmer“). Räume, die nicht mehr in der Karte sind, werden gemeldet und übersprungen, bis sie wieder da sind.
 - **Status** (Sensor): was gerade passiert (Automatik aus, reinigt, alles sauber, fällig und wartet auf deine Antwort, fällig aber wartet bis niemand zu Hause ist, fällig aber wartet auf das Zeitfenster, fällig). Die Attribute zeigen fällige Räume und den letzten Fehler.
 
 ### Benachrichtigung bei Fehlern (Deutsch)

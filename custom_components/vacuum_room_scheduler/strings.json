@@ -175,6 +175,35 @@
           "clean": "Clean anyway"
         }
       }
+    },
+    "button": {
+      "sync_rooms": {
+        "name": "Synchronize rooms"
+      }
+    }
+  },
+  "services": {
+    "handle_response": {
+      "name": "Handle response",
+      "description": "Pass a spoken or typed answer (now, in 2 hours, in 3 days) to the scheduler.",
+      "fields": {
+        "response": {
+          "name": "Response",
+          "description": "For example: now, in 2 hours, in 3 days."
+        },
+        "room": {
+          "name": "Room",
+          "description": "Room the answer is for (optional)."
+        },
+        "mode": {
+          "name": "Mode",
+          "description": "vacuum or mop (optional)."
+        },
+        "entry_id": {
+          "name": "Entry ID",
+          "description": "Only for this config entry (optional)."
+        }
+      }
     }
   }
 }

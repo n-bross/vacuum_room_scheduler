@@ -95,6 +95,8 @@ from .room_discovery import (
     discover_floor_area_names,
     discover_floor_area_ids,
     discover_rooms_on_same_floor,
+    discover_vacuum_segment_map,
+    suggest_room_for_segment,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -172,13 +174,13 @@ STATUS_OPTIONS = [
     STATUS_DUE,
 ]
 
-# Failure notifications, picked by Home Assistant's configured language.
+# Notification texts, picked by Home Assistant's configured language.
 FAILURE_START = "start_failed"
 FAILURE_NO_START = "did_not_start"
 FAILURE_ERROR = "run_error"
 FAILURE_WRONG_MODE = "wrong_mode"
 
-FAILURE_TEXTS = {
+MESSAGES = {
     "de": {
         "title": "Saugroboter: Reinigung hat nicht geklappt",
         "modes": {CLEAN_MODE_VACUUM: "Saugen", CLEAN_MODE_MOP: "Wischen"},
@@ -199,6 +201,14 @@ FAILURE_TEXTS = {
             START_BLOCKED_WINDOW: "außerhalb des Zeitfensters",
             START_BUSY: "der Saugroboter ist beschäftigt",
         },
+        "sync_title": "Saugroboter: Räume synchronisiert",
+        "sync_map": "Karte des Saugroboters: {rooms}.",
+        "sync_added": "Neu hinzugefügt: {rooms}.",
+        "sync_nothing": "Keine neuen Räume gefunden.",
+        "sync_missing": "Nicht in der Karte des Saugroboters, werden übersprungen: "
+        "{rooms}. Lege sie in der App des Saugroboters an und synchronisiere "
+        "nochmal, oder entferne sie in den Einstellungen.",
+        "sync_no_map": "Der Saugroboter meldet keine Räume. Ist eine Karte gespeichert?",
     },
     "en": {
         "title": "Vacuum: cleaning did not work",
@@ -219,6 +229,13 @@ FAILURE_TEXTS = {
             START_BLOCKED_WINDOW: "outside the cleaning time window",
             START_BUSY: "the vacuum is busy",
         },
+        "sync_title": "Vacuum: rooms synchronized",
+        "sync_map": "Vacuum map: {rooms}.",
+        "sync_added": "Added: {rooms}.",
+        "sync_nothing": "No new rooms found.",
+        "sync_missing": "Not on the vacuum map, skipped: {rooms}. Create them in "
+        "the vacuum app and synchronize again, or remove them in the settings.",
+        "sync_no_map": "The vacuum reports no rooms. Is a map saved?",
     },
 }
 
@@ -761,6 +778,95 @@ class VacuumRoomSchedulerManager:
         if option == WHEN_HOME_CLEAN:
             self.hass.async_create_task(self._async_periodic_check())
 
+    def get_rooms_missing_on_map(self) -> list[str]:
+        """Return configured rooms whose segment is not on the vacuum's map.
+
+        Empty when the vacuum does not report its rooms at all.
+        """
+        segment_ids = set(
+            discover_vacuum_segment_map(self.hass, self.vacuum_entity_id).values()
+        )
+        if not segment_ids:
+            return []
+        return [
+            room for room, segment_id in self.rooms.items()
+            if segment_id not in segment_ids
+        ]
+
+    async def async_sync_rooms(self) -> None:
+        """Add rooms that are new on the vacuum's map and report missing ones.
+
+        Existing rooms keep their names and segments. A change reloads the
+        entry so the new rooms get their entities.
+        """
+        texts = MESSAGES[_text_language(self.hass)]
+        segments = discover_vacuum_segment_map(self.hass, self.vacuum_entity_id)
+        if not segments:
+            self._create_notification(texts["sync_title"], texts["sync_no_map"], "sync")
+            return
+
+        rooms: list[dict[str, Any]] = [
+            dict(room)
+            for room in self.config.get(CONF_ROOMS, [])
+            if isinstance(room, dict)
+        ]
+        used_names = {str(room.get(CONF_ROOM_NAME, "")).casefold() for room in rooms}
+        used_segments = set(self._configured_rooms.values())
+        added: list[str] = []
+        for vacuum_name, segment_id in sorted(segments.items(), key=lambda item: item[1]):
+            if segment_id in used_segments:
+                continue
+            name, area_id = suggest_room_for_segment(
+                self.hass, self.vacuum_entity_id, vacuum_name
+            )
+            if name.casefold() in used_names:
+                name, area_id = vacuum_name, None
+            if name.casefold() in used_names:
+                name = f"{vacuum_name} ({segment_id})"
+            new_room: dict[str, Any] = {CONF_ROOM_NAME: name, CONF_SEGMENT_ID: segment_id}
+            if area_id:
+                new_room[CONF_AREA_ID] = area_id
+            rooms.append(new_room)
+            used_names.add(name.casefold())
+            used_segments.add(segment_id)
+            added.append(name)
+
+        lines = [
+            texts["sync_map"].format(
+                rooms=", ".join(
+                    f"{name} ({segment_id})"
+                    for name, segment_id in sorted(segments.items(), key=lambda i: i[1])
+                )
+            ),
+            texts["sync_added"].format(rooms=", ".join(added))
+            if added
+            else texts["sync_nothing"],
+        ]
+        missing = [
+            f"{room[CONF_ROOM_NAME]} ({room[CONF_SEGMENT_ID]})"
+            for room in rooms
+            if room.get(CONF_SEGMENT_ID) not in segments.values()
+        ]
+        if missing:
+            lines.append(texts["sync_missing"].format(rooms=", ".join(missing)))
+        self._create_notification(texts["sync_title"], "\n\n".join(lines), "sync")
+        _LOGGER.info("Room sync for %s: added %s, missing %s", self.entry.entry_id, added, missing)
+
+        if added:
+            # Options override data; the update listener reloads the entry.
+            self.hass.config_entries.async_update_entry(
+                self.entry, options={**self.entry.options, CONF_ROOMS: rooms}
+            )
+
+    @callback
+    def _create_notification(self, title: str, message: str, kind: str) -> None:
+        persistent_notification.async_create(
+            self.hass,
+            message,
+            title=title,
+            notification_id=f"{DOMAIN}_{self.entry.entry_id}_{kind}",
+        )
+
     def get_open_asks(self) -> list[tuple[str, str]]:
         """Return room/mode tasks with an unanswered phone question."""
         return [
@@ -776,8 +882,11 @@ class VacuumRoomSchedulerManager:
     def get_due_tasks(self, now: datetime | None = None) -> list[tuple[str, str]]:
         """Return overdue room/mode tasks that are not scheduled for later."""
         now = now or dt_util.now()
+        missing = set(self.get_rooms_missing_on_map())
         due: list[tuple[str, str]] = []
         for room in self.rooms:
+            if room in missing:
+                continue
             for mode in CLEAN_MODES:
                 interval = self._effective_interval_days(room, mode)
                 if interval is None or _task_key(room, mode) in self._scheduled:
@@ -842,6 +951,12 @@ class VacuumRoomSchedulerManager:
         """Prompt for or start the first overdue room/mode task."""
         now = dt_util.now()
         someone_home = self._is_someone_home()
+        # Segments that vanished from the vacuum's map would never be cleaned.
+        missing = set(self.get_rooms_missing_on_map())
+        for token, task_key in list(self._asks.items()):
+            target = _target_from_task_key(task_key, self.rooms)
+            if target is None or target[0] in missing:
+                await self._async_withdraw_ask(token)
         pending_key = (
             _task_key(self._pending_start.room, self._pending_start.mode)
             if self._pending_start is not None
@@ -849,6 +964,8 @@ class VacuumRoomSchedulerManager:
         )
 
         for room in self.rooms:
+            if room in missing:
+                continue
             for mode in CLEAN_MODES:
                 task_key = _task_key(room, mode)
                 if task_key in self._scheduled or task_key == pending_key:
@@ -1192,7 +1309,7 @@ class VacuumRoomSchedulerManager:
             return
 
         token = secrets.token_hex(6)
-        texts = FAILURE_TEXTS[_text_language(self.hass)]
+        texts = MESSAGES[_text_language(self.hass)]
         message = texts["ask_message"].format(
             room=room, mode=texts["modes"].get(mode, mode)
         )
@@ -1259,7 +1376,7 @@ class VacuumRoomSchedulerManager:
         if result == START_FAILED:
             await self._async_report_failure(FAILURE_START, room, mode)
             return
-        texts = FAILURE_TEXTS[_text_language(self.hass)]
+        texts = MESSAGES[_text_language(self.hass)]
         await self._async_notify_phone(
             {
                 "title": texts["ask_title"],
@@ -1296,7 +1413,7 @@ class VacuumRoomSchedulerManager:
         kind of failure is sent at most once per FAILURE_NOTIFY_COOLDOWN_HOURS,
         so an offline vacuum does not report every room separately.
         """
-        texts = FAILURE_TEXTS[_text_language(self.hass)]
+        texts = MESSAGES[_text_language(self.hass)]
         modes = texts["modes"]
         if "actual" in extra:
             extra["actual"] = ", ".join(
@@ -1317,12 +1434,7 @@ class VacuumRoomSchedulerManager:
         self._failure_notified[kind] = now
 
         _LOGGER.warning("Cleaning failure: %s", message)
-        persistent_notification.async_create(
-            self.hass,
-            message,
-            title=texts["title"],
-            notification_id=f"{DOMAIN}_{self.entry.entry_id}_failure",
-        )
+        self._create_notification(texts["title"], message, "failure")
 
         await self._async_notify_phone({"title": texts["title"], "message": message})
 
@@ -1928,7 +2040,7 @@ def _ask_tag(token: str) -> str:
 
 
 def _text_language(hass: HomeAssistant) -> str:
-    """Return the FAILURE_TEXTS language for Home Assistant's language."""
+    """Return the MESSAGES language for Home Assistant's language."""
     language = str(getattr(hass.config, "language", "") or "").casefold()
     return "de" if language.startswith("de") else "en"
 
