@@ -35,6 +35,7 @@ from homeassistant.helpers.event import (
     async_track_point_in_time,
     async_track_time_interval,
 )
+from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import dt as dt_util
@@ -485,7 +486,14 @@ class VacuumRoomSchedulerManager:
         )
 
         await self._async_save_state()
-        await self._async_periodic_check()
+
+        @callback
+        def _async_first_check(_hass: HomeAssistant) -> None:
+            self.hass.async_create_task(self._async_periodic_check())
+
+        # Wait for Home Assistant to finish starting: notify services such as
+        # mobile_app are registered late, and the vacuum may not report yet.
+        self._unsub_listeners.append(async_at_started(self.hass, _async_first_check))
 
         _LOGGER.debug("Started Vacuum Room Scheduler for entry %s", self.entry.entry_id)
 
