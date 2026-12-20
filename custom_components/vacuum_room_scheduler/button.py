@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 from homeassistant.components.button import ButtonEntity
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 from . import VacuumRoomSchedulerManager
-from .const import DATA_MANAGERS, DOMAIN
+from .const import (
+    CONF_COMMAND_ROOMS,
+    CONF_REPEATS,
+    DATA_MANAGERS,
+    DOMAIN,
+    SUBENTRY_VOICE_COMMAND,
+)
 from .entity import VacuumRoomSchedulerEntity
 
 
@@ -22,13 +28,13 @@ async def async_setup_entry(
     if manager is None:
         return
     vacuum_name = _vacuum_name(hass, manager.vacuum_entity_id)
-    async_add_entities(
-        [
-            SyncRoomsButton(manager),
-            SendHomeButton(manager, vacuum_name),
-            *(RoomCleanButton(manager, room) for room in manager.rooms),
-        ]
-    )
+    async_add_entities([SyncRoomsButton(manager), SendHomeButton(manager, vacuum_name)])
+    for subentry in entry.subentries.values():
+        if subentry.subentry_type == SUBENTRY_VOICE_COMMAND:
+            async_add_entities(
+                [VoiceCommandButton(manager, subentry)],
+                config_subentry_id=subentry.subentry_id,
+            )
 
 
 def _vacuum_name(hass: HomeAssistant, entity_id: str) -> str:
@@ -61,29 +67,37 @@ class SyncRoomsButton(VacuumRoomSchedulerEntity, ButtonEntity):
         await self._manager.async_sync_rooms()
 
 
-# Buttons meant for HomeKit/Siri carry a plain name of their own (no device
-# prefix), so the Home app shows "Küche sauber machen", not the device name.
-_NAMES = {
-    "de": {"clean": "{room} sauber machen", "home": "{vacuum} nach Hause"},
-    "en": {"clean": "Clean {room}", "home": "Send {vacuum} home"},
-}
+# The send-home button carries a plain name of its own (no device prefix), so
+# the Home app shows "Stauberling nach Hause", not the device name.
+_NAMES = {"de": "{vacuum} nach Hause", "en": "Send {vacuum} home"}
 
 
-class RoomCleanButton(VacuumRoomSchedulerEntity, ButtonEntity):
-    """Clean one room now (also for HomeKit and Siri)."""
+class VoiceCommandButton(VacuumRoomSchedulerEntity, ButtonEntity):
+    """A voice command the user set up: clean some rooms (or all) now.
+
+    It has no device, so Home Assistant and HomeKit show exactly its name
+    ("Küche sauber machen") and Siri can press it.
+    """
 
     _attr_has_entity_name = False
     _attr_icon = "mdi:robot-vacuum"
 
-    def __init__(self, manager: VacuumRoomSchedulerManager, room: str) -> None:
+    def __init__(self, manager: VacuumRoomSchedulerManager, subentry: ConfigSubentry) -> None:
         """Initialize the button."""
-        super().__init__(manager, f"{room}_clean_now")
-        self._room = room
-        self._attr_name = _NAMES[manager.text_language()]["clean"].format(room=room)
+        data = subentry.data
+        super().__init__(manager, data.get("legacy_id") or f"voice_{subentry.subentry_id}")
+        self._attr_device_info = None
+        self._attr_name = subentry.title
+        self._rooms: list[str] = list(data.get(CONF_COMMAND_ROOMS) or [])
+        self._repeats = int(data.get(CONF_REPEATS) or 1)
+        self._attr_extra_state_attributes = {
+            "rooms": self._rooms or "all",
+            "repeats": self._repeats,
+        }
 
     async def async_press(self) -> None:
-        """Start cleaning the room."""
-        await self._manager.async_clean_room_now(self._room)
+        """Start cleaning."""
+        await self._manager.async_clean_rooms_now(self._rooms, self._repeats)
 
 
 class SendHomeButton(VacuumRoomSchedulerEntity, ButtonEntity):
@@ -95,7 +109,7 @@ class SendHomeButton(VacuumRoomSchedulerEntity, ButtonEntity):
     def __init__(self, manager: VacuumRoomSchedulerManager, vacuum_name: str) -> None:
         """Initialize the button."""
         super().__init__(manager, "send_home")
-        self._attr_name = _NAMES[manager.text_language()]["home"].format(vacuum=vacuum_name)
+        self._attr_name = _NAMES[manager.text_language()].format(vacuum=vacuum_name)
 
     async def async_press(self) -> None:
         """Send the vacuum home."""

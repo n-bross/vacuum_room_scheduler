@@ -730,3 +730,44 @@ async def test_window_times_are_editable(hass: HomeAssistant) -> None:
     manager = hass.data[DOMAIN][DATA_MANAGERS][entry.entry_id]
     assert manager.window_start.strftime("%H:%M") == "10:30"
     assert hass.states.get(start).state == "10:30:00"
+
+
+async def test_voice_commands_clean_all_and_custom(hass: HomeAssistant) -> None:
+    commands = async_mock_service(hass, "vacuum", "send_command")
+    entry, manager = await _setup(hass, window_start="03:00:00", window_end="03:01:00")
+
+    # Seeded once: one command per room plus one for every room.
+    titles = sorted(s.title for s in entry.subentries.values())
+    assert titles == ["Clean Hall", "Clean Kitchen", "Clean everything"]
+    await _service(hass, "button", "press", "button.clean_everything")
+    assert commands[-1].data["params"] == {"segments": [16, 17]}
+    hass.states.async_set(VACUUM, "docked")
+    manager._pending_start = None
+
+    # The user adds a command of their own through the sub entry flow.
+    result = await hass.config_entries.subentries.async_init(
+        (entry.entry_id, "voice_command"), context={"source": "user"}
+    )
+    assert result["type"] == "form"
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {"name": "Flur gründlich", "rooms": ["Hall"], "repeats": 2}
+    )
+    assert result["type"] == "create_entry"
+    await hass.async_block_till_done()
+
+    manager = hass.data[DOMAIN][DATA_MANAGERS][entry.entry_id]
+    state = hass.states.get("button.flur_grundlich")
+    assert state.attributes["friendly_name"] == "Flur gründlich"
+    await _service(hass, "button", "press", "button.flur_grundlich")
+    assert commands[-1].data["params"] == {"segments": [17], "repeats": 2}
+    # Seeding does not run again after the reload.
+    assert len(entry.subentries) == 4
+
+
+async def test_dreame_clean_segment_service_is_preferred(hass: HomeAssistant) -> None:
+    dreame = async_mock_service(hass, "dreame_vacuum", "vacuum_clean_segment")
+    commands = async_mock_service(hass, "vacuum", "send_command")
+    _entry_, manager = await _setup(hass)
+    await manager.async_clean_room_now("kitchen", repeats=2)
+    assert dreame[-1].data == {"entity_id": VACUUM, "segments": [16], "repeats": 2}
+    assert not commands

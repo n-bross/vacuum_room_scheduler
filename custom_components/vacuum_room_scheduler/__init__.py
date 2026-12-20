@@ -9,10 +9,11 @@ from datetime import datetime, timedelta, time
 import logging
 import re
 import secrets
+from types import MappingProxyType
 from typing import Any
 
 from homeassistant.components import persistent_notification, vacuum
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.const import (
     EVENT_STATE_CHANGED,
     STATE_HOME,
@@ -48,7 +49,13 @@ from .const import (
     ATTR_ENTRY_ID,
     ATTR_MODE,
     ATTR_RESPONSE,
+    ATTR_REPEATS,
+    CONF_COMMAND_ROOMS,
+    CONF_REPEATS,
+    OPTION_VOICE_SEEDED,
+    SUBENTRY_VOICE_COMMAND,
     ATTR_ROOM,
+    MAX_REPEATS,
     CHECK_INTERVAL_MINUTES,
     CONF_AREA_ID,
     CONF_MEDIA_PLAYER_ENTITY_ID,
@@ -153,6 +160,8 @@ MODE_PAST_PARTICIPLES = {
 START_OK = "started"
 START_BLOCKED_PRESENCE = "presence"
 START_BLOCKED_WINDOW = "window"
+DREAME_DOMAIN = "dreame_vacuum"
+DREAME_CLEAN_SEGMENT = "vacuum_clean_segment"
 START_BUSY = "busy"
 START_FAILED = "failed"
 
@@ -258,6 +267,8 @@ class PendingStart:
     room: str
     mode: str
     requested_at: datetime
+    # Further rooms cleaned in the same run (voice commands with several rooms).
+    others: tuple[str, ...] = ()
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -280,10 +291,59 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await manager.async_start()
 
     hass.data[DOMAIN][DATA_MANAGERS][entry.entry_id] = manager
+    _seed_voice_commands(hass, entry, manager)
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     return True
+
+
+_SEED_NAMES = {
+    "de": ("{room} sauber machen", "Alles sauber machen"),
+    "en": ("Clean {room}", "Clean everything"),
+}
+
+
+def _seed_voice_commands(
+    hass: HomeAssistant, entry: ConfigEntry, manager: VacuumRoomSchedulerManager
+) -> None:
+    """Once: one voice command per room plus one for every room.
+
+    Takes over the room buttons of earlier versions (same entity, same name).
+    """
+    if entry.options.get(OPTION_VOICE_SEEDED):
+        return
+    registry = er.async_get(hass)
+    language = _text_language(hass)
+    commands: list[tuple[str, list[str], str | None]] = []
+    for room in manager.rooms:
+        legacy_id = f"{room}_clean_now"
+        name = _SEED_NAMES[language][0].format(room=room)
+        entity_id = registry.async_get_entity_id("button", DOMAIN, f"{entry.entry_id}_{legacy_id}")
+        if entity_id and (old := registry.async_get(entity_id)):
+            name = old.name or old.original_name or name
+            if name.endswith(" sauber machen"):
+                language = "de"
+            # The name now lives in the command; no device prefix any more.
+            registry.async_update_entity(entity_id, name=None, device_id=None)
+        commands.append((name, [room], legacy_id))
+    commands.append((_SEED_NAMES[language][1], [], None))
+    for name, rooms, legacy_id in commands:
+        data: dict[str, Any] = {CONF_COMMAND_ROOMS: rooms, CONF_REPEATS: 1}
+        if legacy_id:
+            data["legacy_id"] = legacy_id
+        hass.config_entries.async_add_subentry(
+            entry,
+            ConfigSubentry(
+                data=MappingProxyType(data),
+                subentry_type=SUBENTRY_VOICE_COMMAND,
+                title=name,
+                unique_id=None,
+            ),
+        )
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, OPTION_VOICE_SEEDED: True}
+    )
 
 
 def _remove_retired_entities(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -359,7 +419,7 @@ def _register_clean_room_service(hass: HomeAssistant) -> None:
         ]
         if not managers:
             raise HomeAssistantError(f"Unknown room {room}")
-        await managers[0].async_clean_room_now(room)
+        await managers[0].async_clean_room_now(room, call.data[ATTR_REPEATS])
 
     hass.services.async_register(
         DOMAIN,
@@ -368,6 +428,9 @@ def _register_clean_room_service(hass: HomeAssistant) -> None:
         schema=vol.Schema(
             {
                 vol.Required(ATTR_ROOM): cv.string,
+                vol.Optional(ATTR_REPEATS, default=1): vol.All(
+                    vol.Coerce(int), vol.Range(min=1, max=MAX_REPEATS)
+                ),
                 vol.Optional(ATTR_ENTRY_ID): cv.string,
             }
         ),
@@ -1128,20 +1191,47 @@ class VacuumRoomSchedulerManager:
                 self.entry, options={**self.entry.options, CONF_ROOMS: rooms}
             )
 
-    async def async_clean_room_now(self, room: str) -> None:
-        """Clean a room right away on request (voice, button), whatever the plan says.
+    async def async_clean_room_now(self, room: str, repeats: int = 1) -> None:
+        """Clean a room right away on request (voice, button), whatever the plan says."""
+        await self.async_clean_rooms_now([room], repeats)
 
-        Uses the room's cleaning setting; presence and the time window do not
+    async def async_clean_rooms_now(
+        self, rooms: list[str] | None, repeats: int = 1
+    ) -> None:
+        """Clean rooms right away in one run; no rooms means every room.
+
+        Uses the rooms' cleaning settings; presence and the time window do not
         apply. The run is credited like an automatic one.
         """
-        name = self._resolve_room_name(room)
-        if name is None:
-            raise HomeAssistantError(
-                f"Unknown room {room}; known: {', '.join(sorted(self.rooms))}"
-            )
-        mode = CLEAN_MODE_MOP if self.get_room_mode(name) == CLEAN_MODE_MOP else CLEAN_MODE_VACUUM
+        if rooms:
+            names: list[str] = []
+            for room in rooms:
+                name = self._resolve_room_name(room)
+                if name is None:
+                    raise HomeAssistantError(
+                        f"Unknown room {room}; known: {', '.join(sorted(self.rooms))}"
+                    )
+                if name not in names:
+                    names.append(name)
+        else:
+            missing = set(self.get_rooms_missing_on_map())
+            names = [
+                room
+                for room in self.rooms
+                if room not in missing and self.get_room_mode(room) != ROOM_MODE_OFF
+            ]
+            if not names:
+                raise HomeAssistantError("No room to clean")
+        first = names[0]
+        mode = CLEAN_MODE_MOP if self.get_room_mode(first) == CLEAN_MODE_MOP else CLEAN_MODE_VACUUM
         result = await self._async_start_room_clean(
-            name, mode, reason="manual", ignore_presence=True, ignore_window=True
+            first,
+            mode,
+            reason="manual",
+            ignore_presence=True,
+            ignore_window=True,
+            others=tuple(names[1:]),
+            repeats=max(1, int(repeats)),
         )
         if result == START_BUSY:
             raise HomeAssistantError("The vacuum is busy")
@@ -1645,8 +1735,10 @@ class VacuumRoomSchedulerManager:
         reason: str,
         ignore_presence: bool = False,
         ignore_window: bool = False,
+        others: tuple[str, ...] = (),
+        repeats: int = 1,
     ) -> str:
-        """Request cleaning of one room segment if conditions are met.
+        """Request cleaning of one room segment (plus others) if conditions are met.
 
         Returns START_OK when the vacuum accepted the request. The cleaning
         history is only updated once the run finishes (see
@@ -1665,16 +1757,19 @@ class VacuumRoomSchedulerManager:
             )
             return START_BUSY
 
-        segment_id = self.rooms.get(room)
-        if segment_id is None:
-            _LOGGER.warning("Room %s is not configured for this vacuum", room)
-            return START_FAILED
+        segments: list[int] = []
+        for name in (room, *others):
+            segment_id = self.rooms.get(name)
+            if segment_id is None:
+                _LOGGER.warning("Room %s is not configured for this vacuum", name)
+                return START_FAILED
+            segments.append(segment_id)
 
         # Reserve the vacuum before the first await so concurrent callers back off.
         self._start_in_flight = True
         try:
             result = await self._async_dispatch_clean(
-                room, mode, segment_id, ignore_presence, ignore_window
+                room, mode, segments, ignore_presence, ignore_window, repeats
             )
         finally:
             self._start_in_flight = False
@@ -1684,14 +1779,17 @@ class VacuumRoomSchedulerManager:
 
         now = dt_util.now()
         task_key = _task_key(room, mode)
-        self._pending_start = PendingStart(room=room, mode=mode, requested_at=now)
-        self._last_attempted[task_key] = now.isoformat()
-        self._last_prompted.pop(task_key, None)
-        self._scheduled.pop(task_key, None)
-        self._cancel_scheduled_callbacks(task_key)
-        for token, asked_key in list(self._asks.items()):
-            if asked_key == task_key:
-                await self._async_withdraw_ask(token)
+        self._pending_start = PendingStart(
+            room=room, mode=mode, requested_at=now, others=others
+        )
+        for task_key in (_task_key(name, mode) for name in (room, *others)):
+            self._last_attempted[task_key] = now.isoformat()
+            self._last_prompted.pop(task_key, None)
+            self._scheduled.pop(task_key, None)
+            self._cancel_scheduled_callbacks(task_key)
+            for token, asked_key in list(self._asks.items()):
+                if asked_key == task_key:
+                    await self._async_withdraw_ask(token)
         self._cancel_pending_timeout()
         self._unsub_pending_timeout = async_call_later(
             self.hass,
@@ -1709,33 +1807,49 @@ class VacuumRoomSchedulerManager:
         self,
         room: str,
         mode: str,
-        segment_id: int,
+        segments: list[int],
         ignore_presence: bool = False,
         ignore_window: bool = False,
+        repeats: int = 1,
     ) -> str:
         """Send the clean command, trying integration-specific variants in turn."""
         await self._async_set_robot_cleaning_mode(room)
-        attempts: list[tuple[str, dict[str, Any]]] = [
+        params: dict[str, Any] = {"segments": segments}
+        if repeats > 1:
+            params["repeats"] = repeats
+        attempts: list[tuple[str, str, dict[str, Any]]] = []
+        if self.hass.services.has_service(DREAME_DOMAIN, DREAME_CLEAN_SEGMENT):
+            # Dreame ignores the generic clean_segment command.
+            attempts.append(
+                (
+                    DREAME_DOMAIN,
+                    DREAME_CLEAN_SEGMENT,
+                    {"entity_id": self.vacuum_entity_id, "segments": segments, "repeats": repeats},
+                )
+            )
+        attempts += [
             (
+                vacuum.DOMAIN,
                 vacuum.SERVICE_SEND_COMMAND,
                 {
                     "entity_id": self.vacuum_entity_id,
                     "command": "clean_segment",
-                    "params": {"segments": [segment_id]},
+                    "params": params,
                 },
             ),
             (
+                vacuum.DOMAIN,
                 vacuum.SERVICE_SEND_COMMAND,
                 {
                     "entity_id": self.vacuum_entity_id,
                     "command": "clean_segment",
-                    "params": [segment_id],
+                    "params": segments,
                 },
             ),
-            (vacuum.SERVICE_START, {"entity_id": self.vacuum_entity_id}),
+            (vacuum.DOMAIN, vacuum.SERVICE_START, {"entity_id": self.vacuum_entity_id}),
         ]
 
-        for index, (service, data) in enumerate(attempts):
+        for index, (domain, service, data) in enumerate(attempts):
             if index:
                 # Conditions may have changed while the previous call was awaited.
                 blocked = self._start_block_reason(ignore_presence, ignore_window)
@@ -1748,9 +1862,7 @@ class VacuumRoomSchedulerManager:
                     )
                     return blocked
             try:
-                await self.hass.services.async_call(
-                    vacuum.DOMAIN, service, data, blocking=True
-                )
+                await self.hass.services.async_call(domain, service, data, blocking=True)
             except Exception as err:  # noqa: BLE001 - command variants differ per integration
                 _LOGGER.debug(
                     "Start variant %s/%s failed for room %s (%s): %s",
@@ -1764,7 +1876,7 @@ class VacuumRoomSchedulerManager:
                     _LOGGER.error(
                         "Failed to start vacuum for room %s (%s): %s", room, mode, err
                     )
-                elif index == 1:
+                elif isinstance(data.get("params"), list):
                     _LOGGER.warning(
                         "Segment cleaning failed for room %s (%s), "
                         "falling back to full start: %s",
@@ -2134,9 +2246,10 @@ class VacuumRoomSchedulerManager:
                     FAILURE_WRONG_MODE, pending.room, pending.mode, actual=run_modes
                 )
             else:
-                credited.add((pending.room, pending.mode))
-                # A combined run (e.g. sweeping and mopping) counts for both.
-                credited |= {(pending.room, mode) for mode in run_modes}
+                for room in (pending.room, *pending.others):
+                    credited.add((room, pending.mode))
+                    # A combined run (e.g. sweeping and mopping) counts for both.
+                    credited |= {(room, mode) for mode in run_modes}
 
         if not credited:
             return

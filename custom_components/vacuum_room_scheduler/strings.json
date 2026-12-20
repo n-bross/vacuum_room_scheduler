@@ -272,7 +272,50 @@
         "entry_id": {
           "name": "Entry ID",
           "description": "Optional config entry id."
+        },
+        "repeats": {
+          "name": "Passes",
+          "description": "How many times the room is cleaned."
         }
+      }
+    }
+  },
+  "config_subentries": {
+    "voice_command": {
+      "entry_type": "Voice command",
+      "initiate_flow": {
+        "user": "Add voice command",
+        "reconfigure": "Change voice command"
+      },
+      "step": {
+        "user": {
+          "title": "Voice command",
+          "data": {
+            "name": "Name (what you say)",
+            "rooms": "Rooms",
+            "repeats": "Passes"
+          },
+          "data_description": {
+            "rooms": "Leave empty to clean every room.",
+            "repeats": "How many times the robot cleans each room for this command."
+          },
+          "description": "Creates a button with this name. Through the HomeKit bridge it shows up in Apple Home, so Siri can press it."
+        },
+        "reconfigure": {
+          "title": "Voice command",
+          "data": {
+            "name": "Name (what you say)",
+            "rooms": "Rooms",
+            "repeats": "Passes"
+          },
+          "data_description": {
+            "rooms": "Leave empty to clean every room.",
+            "repeats": "How many times the robot cleans each room for this command."
+          }
+        }
+      },
+      "abort": {
+        "reconfigure_successful": "Voice command saved."
       }
     }
   }

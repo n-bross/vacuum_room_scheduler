@@ -96,7 +96,15 @@ EVENT_RESPONSE = "vacuum_room_scheduler_response"
 SERVICE_HANDLE_RESPONSE = "handle_response"
 SERVICE_CLEAN_ROOM = "clean_room"
 
+# Voice commands: config subentries that each become a button.
+SUBENTRY_VOICE_COMMAND = "voice_command"
+CONF_COMMAND_ROOMS = "rooms"
+CONF_REPEATS = "repeats"
+MAX_REPEATS = 3
+OPTION_VOICE_SEEDED = "voice_commands_seeded"
+
 ATTR_ENTRY_ID = "entry_id"
 ATTR_RESPONSE = "response"
 ATTR_ROOM = "room"
+ATTR_REPEATS = "repeats"
 ATTR_MODE = "mode"

@@ -272,7 +272,50 @@
         "entry_id": {
           "name": "Entry ID",
           "description": "Optional config entry id."
+        },
+        "repeats": {
+          "name": "Durchgänge",
+          "description": "Wie oft der Raum gereinigt wird."
         }
+      }
+    }
+  },
+  "config_subentries": {
+    "voice_command": {
+      "entry_type": "Sprachbefehl",
+      "initiate_flow": {
+        "user": "Sprachbefehl hinzufügen",
+        "reconfigure": "Sprachbefehl ändern"
+      },
+      "step": {
+        "user": {
+          "title": "Sprachbefehl",
+          "data": {
+            "name": "Name (das sagst du)",
+            "rooms": "Räume",
+            "repeats": "Durchgänge"
+          },
+          "data_description": {
+            "rooms": "Leer lassen = alle Räume.",
+            "repeats": "Wie oft er jeden Raum bei diesem Befehl reinigt."
+          },
+          "description": "Legt einen Knopf mit diesem Namen an. Über die HomeKit-Bridge erscheint er in Apple Home, und Siri kann ihn drücken (z. B. „Hey Siri, Küche sauber machen“)."
+        },
+        "reconfigure": {
+          "title": "Sprachbefehl",
+          "data": {
+            "name": "Name (das sagst du)",
+            "rooms": "Räume",
+            "repeats": "Durchgänge"
+          },
+          "data_description": {
+            "rooms": "Leer lassen = alle Räume.",
+            "repeats": "Wie oft er jeden Raum bei diesem Befehl reinigt."
+          }
+        }
+      },
+      "abort": {
+        "reconfigure_successful": "Sprachbefehl gespeichert."
       }
     }
   }
