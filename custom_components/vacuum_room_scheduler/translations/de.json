@@ -145,6 +145,27 @@
       },
       "room_own_settings": {
         "name": "{room} eigene Einstellungen"
+      },
+      "quiet_monday": {
+        "name": "Ruhetag Montag"
+      },
+      "quiet_tuesday": {
+        "name": "Ruhetag Dienstag"
+      },
+      "quiet_wednesday": {
+        "name": "Ruhetag Mittwoch"
+      },
+      "quiet_thursday": {
+        "name": "Ruhetag Donnerstag"
+      },
+      "quiet_friday": {
+        "name": "Ruhetag Freitag"
+      },
+      "quiet_saturday": {
+        "name": "Ruhetag Samstag"
+      },
+      "quiet_sunday": {
+        "name": "Ruhetag Sonntag"
       }
     },
     "select": {
@@ -206,6 +227,14 @@
       },
       "default_ask_after": {
         "name": "Alle Räume: nachfragen nach Tagen"
+      }
+    },
+    "time": {
+      "window_start": {
+        "name": "Reinigen ab"
+      },
+      "window_end": {
+        "name": "Reinigen bis"
       }
     }
   },

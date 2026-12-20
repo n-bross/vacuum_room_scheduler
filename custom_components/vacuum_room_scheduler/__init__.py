@@ -459,6 +459,8 @@ class VacuumRoomSchedulerManager:
             "ask_after": DEFAULT_ASK_AFTER_DAYS,
         }
         self._room_custom: set[str] = set()
+        # Weekdays (0 = Monday) without automatic cleaning.
+        self.quiet_days: set[int] = set()
         # task key -> when a never-cleaned task was first seen due.
         self._due_since: dict[str, str] = {}
         # room -> one of WHEN_HOME_OPTIONS (absent means WHEN_HOME_ASK).
@@ -744,6 +746,9 @@ class VacuumRoomSchedulerManager:
                 if room in self.rooms
                 and option in WHEN_HOME_OPTIONS
             }
+        raw_quiet = data.get("quiet_days", [])
+        if isinstance(raw_quiet, list):
+            self.quiet_days = {day for day in raw_quiet if day in range(7)}
         if isinstance(data.get("defaults"), dict):
             self._load_defaults(data["defaults"], data.get("room_custom", []))
         else:
@@ -786,6 +791,7 @@ class VacuumRoomSchedulerManager:
                 "room_ask_after_days": self._room_ask_after_days,
                 "defaults": self._defaults,
                 "room_custom": sorted(self._room_custom),
+                "quiet_days": sorted(self.quiet_days),
                 "due_since": self._due_since,
                 "room_when_home": self._room_when_home,
                 "asks": self._asks,
@@ -871,6 +877,27 @@ class VacuumRoomSchedulerManager:
         elif key == "when_home" and value not in WHEN_HOME_OPTIONS:
             raise HomeAssistantError(f"Unsupported option: {value}")
         self._defaults[key] = value
+        await self._async_save_state()
+        self.hass.async_create_task(self._async_periodic_check())
+
+    async def async_set_window(self, key: str, value: time) -> None:
+        """Change when automatic cleaning may start (key: start or end)."""
+        option = CONF_WINDOW_START if key == "start" else CONF_WINDOW_END
+        # Stored in the options (also editable in the setup dialog); reloads.
+        self.hass.config_entries.async_update_entry(
+            self.entry,
+            options={
+                **self.entry.options,
+                option: value.replace(second=0, microsecond=0).isoformat(),
+            },
+        )
+
+    async def async_set_quiet_day(self, day: int, quiet: bool) -> None:
+        """Allow or forbid automatic cleaning on a weekday (0 = Monday)."""
+        if quiet:
+            self.quiet_days.add(day)
+        else:
+            self.quiet_days.discard(day)
         await self._async_save_state()
         self.hass.async_create_task(self._async_periodic_check())
 
@@ -1121,6 +1148,23 @@ class VacuumRoomSchedulerManager:
         if result != START_OK:
             raise HomeAssistantError(f"The vacuum did not start ({result})")
 
+    async def async_send_home(self) -> None:
+        """Stop the vacuum and send it back to its dock."""
+        target = {"entity_id": self.vacuum_entity_id}
+        try:
+            await self.hass.services.async_call(
+                vacuum.DOMAIN, vacuum.SERVICE_STOP, target, blocking=True
+            )
+        except HomeAssistantError as err:
+            _LOGGER.debug("Stop before returning home failed: %s", err)
+        await self.hass.services.async_call(
+            vacuum.DOMAIN, vacuum.SERVICE_RETURN_TO_BASE, target, blocking=True
+        )
+
+    def text_language(self) -> str:
+        """Return "de" or "en" for texts shown outside the frontend."""
+        return _text_language(self.hass)
+
     def get_vacuum_segments(self) -> dict[int, str]:
         """Return segment id -> room name as reported by the vacuum's map."""
         return {
@@ -1334,6 +1378,10 @@ class VacuumRoomSchedulerManager:
         )
         if start <= when:
             start += timedelta(days=1)
+        for _ in range(7):
+            if start.weekday() not in self.quiet_days:
+                break
+            start += timedelta(days=1)
         return start
 
     def get_status(self) -> str:
@@ -1541,7 +1589,7 @@ class VacuumRoomSchedulerManager:
         now = dt_util.now()
 
         if not self._is_in_time_window(now):
-            next_window = _next_window_start(now, self.window_start)
+            next_window = self._next_window_start(now)
             await self._async_schedule_room(room, mode, next_window)
             await self._async_speak(
                 f"{room} {_mode_speech(mode)} was outside the preferred cleaning "
@@ -2234,7 +2282,10 @@ class VacuumRoomSchedulerManager:
 
     def _is_in_time_window(self, now: datetime) -> bool:
         """Check if a datetime is within configured preferred cleaning window."""
-        now_time = dt_util.as_local(now).time().replace(second=0, microsecond=0)
+        local = dt_util.as_local(now)
+        if local.weekday() in self.quiet_days:
+            return False
+        now_time = local.time().replace(second=0, microsecond=0)
 
         if self.window_start <= self.window_end:
             return self.window_start <= now_time <= self.window_end
@@ -2561,18 +2612,3 @@ def _parse_datetime(value: Any) -> datetime | None:
         return None
     return dt_util.as_utc(parsed)
 
-
-def _next_window_start(now: datetime, window_start: time) -> datetime:
-    """Calculate next datetime at configured window start."""
-    local_now = dt_util.as_local(now)
-    candidate = local_now.replace(
-        hour=window_start.hour,
-        minute=window_start.minute,
-        second=0,
-        microsecond=0,
-    )
-
-    if candidate <= local_now:
-        candidate = candidate + timedelta(days=1)
-
-    return dt_util.as_utc(candidate)

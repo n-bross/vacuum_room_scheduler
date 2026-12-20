@@ -145,6 +145,27 @@
       },
       "room_own_settings": {
         "name": "{room} own settings"
+      },
+      "quiet_monday": {
+        "name": "No cleaning on Monday"
+      },
+      "quiet_tuesday": {
+        "name": "No cleaning on Tuesday"
+      },
+      "quiet_wednesday": {
+        "name": "No cleaning on Wednesday"
+      },
+      "quiet_thursday": {
+        "name": "No cleaning on Thursday"
+      },
+      "quiet_friday": {
+        "name": "No cleaning on Friday"
+      },
+      "quiet_saturday": {
+        "name": "No cleaning on Saturday"
+      },
+      "quiet_sunday": {
+        "name": "No cleaning on Sunday"
       }
     },
     "select": {
@@ -206,6 +227,14 @@
       },
       "default_ask_after": {
         "name": "All rooms ask after days"
+      }
+    },
+    "time": {
+      "window_start": {
+        "name": "Cleaning from"
+      },
+      "window_end": {
+        "name": "Cleaning until"
       }
     }
   },

@@ -52,6 +52,7 @@ async def async_setup_entry(
         VacuumRoomSchedulerSwitch(manager, spec) for spec in SWITCHES
     ]
     entities.extend(RoomOwnSettingsSwitch(manager, room) for room in manager.rooms)
+    entities.extend(QuietDaySwitch(manager, day) for day in range(7))
     async_add_entities(entities)
 
 
@@ -103,3 +104,31 @@ class RoomOwnSettingsSwitch(VacuumRoomSchedulerEntity, SwitchEntity):
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Let the room follow the settings for all rooms again."""
         await self._manager.async_set_room_own_settings(self._room, False)
+
+
+WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+
+
+class QuietDaySwitch(VacuumRoomSchedulerEntity, SwitchEntity):
+    """On: no automatic cleaning on this weekday."""
+
+    _attr_icon = "mdi:calendar-remove"
+
+    def __init__(self, manager: VacuumRoomSchedulerManager, day: int) -> None:
+        """Initialize the switch."""
+        super().__init__(manager, f"quiet_{WEEKDAYS[day]}")
+        self._day = day
+        self._attr_translation_key = f"quiet_{WEEKDAYS[day]}"
+
+    @property
+    def is_on(self) -> bool:
+        """Return whether this weekday is a quiet day."""
+        return self._day in self._manager.quiet_days
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Make the weekday a quiet day."""
+        await self._manager.async_set_quiet_day(self._day, True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Allow cleaning on this weekday again."""
+        await self._manager.async_set_quiet_day(self._day, False)

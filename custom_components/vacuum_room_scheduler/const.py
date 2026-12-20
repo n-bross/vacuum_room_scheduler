@@ -39,7 +39,7 @@ MAX_RESPONSE_DELAY_DAYS = 365
 
 TTS_SPEAK_SERVICE = "tts.speak"
 
-PLATFORMS = ["sensor", "switch", "select", "number", "button"]
+PLATFORMS = ["sensor", "switch", "select", "number", "button", "time"]
 
 # Per-room interval (number entity), in days.
 ROOM_INTERVAL_MIN_DAYS = 1

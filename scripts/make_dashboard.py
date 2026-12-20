@@ -138,6 +138,9 @@ ROOM_ICONS = {
 }
 
 
+WEEKDAYS = [('monday', 'Montag'), ('tuesday', 'Dienstag'), ('wednesday', 'Mittwoch'), ('thursday', 'Donnerstag'), ('friday', 'Freitag'), ('saturday', 'Samstag'), ('sunday', 'Sonntag')]
+
+
 def room_icon(name: str) -> str:
     return ROOM_ICONS.get(name.casefold(), "mdi:floor-plan")
 
@@ -273,6 +276,28 @@ def main() -> None:
                 *settings("all_rooms"),
             ],
         }
+    ,
+        {
+            "type": "grid",
+            "cards": [
+                {"type": "heading", "heading": "Wann er saugen darf", "icon": "mdi:clock-outline"},
+                {
+                    "type": "entities",
+                    "entities": [
+                        {"entity": f"time.{P}_cleaning_from", "name": "Frühestens ab"},
+                        {"entity": f"time.{P}_cleaning_until", "name": "Spätestens bis"},
+                    ],
+                },
+                {"type": "heading", "heading": "Ruhetage", "heading_style": "subtitle"},
+                {
+                    "type": "entities",
+                    "entities": [
+                        {"entity": f"switch.{P}_no_cleaning_on_{day}", "name": name}
+                        for day, name in WEEKDAYS
+                    ],
+                },
+            ],
+        },
     ]
     for slug, name in rooms:
         own = f"switch.{P}_{slug}_own_settings"

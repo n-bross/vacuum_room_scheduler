@@ -672,3 +672,61 @@ async def test_clean_room_service_ignores_presence_and_window(hass: HomeAssistan
         await hass.services.async_call(DOMAIN, "clean_room", {"room": "Hall"}, blocking=True)
     with pytest.raises(HomeAssistantError):
         await hass.services.async_call(DOMAIN, "clean_room", {"room": "Garage"}, blocking=True)
+
+
+async def test_room_and_home_buttons(hass: HomeAssistant) -> None:
+    commands = async_mock_service(hass, "vacuum", "send_command")
+    stops = async_mock_service(hass, "vacuum", "stop")
+    homes = async_mock_service(hass, "vacuum", "return_to_base")
+    await _setup(hass, window_start="03:00:00", window_end="03:01:00")
+
+    kitchen = "button.clean_kitchen"
+    assert hass.states.get(kitchen).attributes["friendly_name"] == "Clean Kitchen"
+    await _service(hass, "button", "press", kitchen)
+    assert commands[-1].data["params"] == {"segments": [16]}
+
+    home = next(
+        s.entity_id for s in hass.states.async_all("button") if s.entity_id.endswith("_home")
+    )
+    await _service(hass, "button", "press", home)
+    assert len(stops) == 1 and len(homes) == 1
+
+
+async def test_quiet_days_move_cleaning_to_next_allowed_day(hass: HomeAssistant) -> None:
+    _entry_, manager = await _setup(hass)
+    today = dt_util.now().weekday()
+    names = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+    hass.states.async_set(PRESENCE, "off")
+    assert manager._is_in_time_window(dt_util.now())
+
+    await _service(
+        hass, "switch", "turn_on", f"switch.vacuum_room_scheduler_no_cleaning_on_{names[today]}"
+    )
+    await _service(
+        hass,
+        "switch",
+        "turn_on",
+        f"switch.vacuum_room_scheduler_no_cleaning_on_{names[(today + 1) % 7]}",
+    )
+
+    assert manager.quiet_days == {today, (today + 1) % 7}
+    assert not manager._is_in_time_window(dt_util.now())
+    first = manager.get_plan()[0]
+    assert first["action"] == "clean"
+    assert first["at"].weekday() == (today + 2) % 7
+
+
+async def test_window_times_are_editable(hass: HomeAssistant) -> None:
+    entry, _manager = await _setup(hass)
+    start = "time.vacuum_room_scheduler_cleaning_from"
+    assert hass.states.get(start).state == "00:00:00"
+
+    await hass.services.async_call(
+        "time", "set_value", {"entity_id": start, "time": "10:30:00"}, blocking=True
+    )
+    await hass.async_block_till_done()
+
+    assert entry.options["window_start"] == "10:30:00"
+    manager = hass.data[DOMAIN][DATA_MANAGERS][entry.entry_id]
+    assert manager.window_start.strftime("%H:%M") == "10:30"
+    assert hass.states.get(start).state == "10:30:00"
