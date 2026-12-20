@@ -5,6 +5,7 @@ from __future__ import annotations
 from homeassistant.components.button import ButtonEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 from . import VacuumRoomSchedulerManager
 from .const import DATA_MANAGERS, DOMAIN
@@ -20,10 +21,7 @@ async def async_setup_entry(
     manager = hass.data[DOMAIN][DATA_MANAGERS].get(entry.entry_id)
     if manager is None:
         return
-    vacuum_state = hass.states.get(manager.vacuum_entity_id)
-    vacuum_name = (
-        vacuum_state.attributes.get("friendly_name") if vacuum_state else None
-    ) or "Vacuum"
+    vacuum_name = _vacuum_name(hass, manager.vacuum_entity_id)
     async_add_entities(
         [
             SyncRoomsButton(manager),
@@ -31,6 +29,21 @@ async def async_setup_entry(
             *(RoomCleanButton(manager, room) for room in manager.rooms),
         ]
     )
+
+
+def _vacuum_name(hass: HomeAssistant, entity_id: str) -> str:
+    """Name of the robot, also while its integration is still starting."""
+    state = hass.states.get(entity_id)
+    if state is not None and state.state != "unavailable":
+        if name := state.attributes.get("friendly_name"):
+            return str(name)
+    entry = er.async_get(hass).async_get(entity_id)
+    if entry is not None:
+        if entry.name or entry.original_name:
+            return str(entry.name or entry.original_name)
+        if entry.device_id and (device := dr.async_get(hass).async_get(entry.device_id)):
+            return str(device.name_by_user or device.name or "Vacuum")
+    return "Vacuum"
 
 
 class SyncRoomsButton(VacuumRoomSchedulerEntity, ButtonEntity):
