@@ -231,6 +231,20 @@
           "description": "Nur für diesen Eintrag (optional)."
         }
       }
+    },
+    "clean_room": {
+      "name": "Raum jetzt reinigen",
+      "description": "Reinigt einen Raum sofort mit seiner Reinigungs-Einstellung, auch wenn jemand da ist oder außerhalb des Zeitfensters.",
+      "fields": {
+        "room": {
+          "name": "Raum",
+          "description": "Name des Raums, z. B. Küche."
+        },
+        "entry_id": {
+          "name": "Entry ID",
+          "description": "Optional config entry id."
+        }
+      }
     }
   }
 }

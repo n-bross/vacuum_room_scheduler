@@ -19,3 +19,13 @@ handle_response:
     entry_id:
       selector:
         text:
+clean_room:
+  fields:
+    room:
+      required: true
+      example: "Küche"
+      selector:
+        text:
+    entry_id:
+      selector:
+        text:

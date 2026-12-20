@@ -655,3 +655,20 @@ async def test_per_room_values_become_defaults_and_exceptions(
     assert manager.get_room_interval_days("Hall") == 3
     assert manager.get_room_when_home_option("Bath") == "wait"
     assert manager.get_room_interval_days("Bath") == 1
+
+
+async def test_clean_room_service_ignores_presence_and_window(hass: HomeAssistant) -> None:
+    commands = async_mock_service(hass, "vacuum", "send_command")
+    _entry_, manager = await _setup(hass, window_start="03:00:00", window_end="03:01:00")
+    assert hass.states.get(PRESENCE).state == "on"
+
+    await hass.services.async_call(
+        DOMAIN, "clean_room", {"room": "kitchen"}, blocking=True
+    )
+    assert commands[-1].data["params"] == {"segments": [16]}
+    assert manager._pending_start.room == "Kitchen"
+
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call(DOMAIN, "clean_room", {"room": "Hall"}, blocking=True)
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call(DOMAIN, "clean_room", {"room": "Garage"}, blocking=True)

@@ -231,6 +231,20 @@
           "description": "Only for this config entry (optional)."
         }
       }
+    },
+    "clean_room": {
+      "name": "Clean room now",
+      "description": "Cleans one room right away with its cleaning setting, even if someone is home or it is outside the time window.",
+      "fields": {
+        "room": {
+          "name": "Room",
+          "description": "Name of the room, e.g. Küche."
+        },
+        "entry_id": {
+          "name": "Entry ID",
+          "description": "Optional config entry id."
+        }
+      }
     }
   }
 }

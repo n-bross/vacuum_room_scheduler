@@ -94,6 +94,7 @@ DATA_SERVICES_REGISTERED = "services_registered"
 EVENT_RESPONSE = "vacuum_room_scheduler_response"
 
 SERVICE_HANDLE_RESPONSE = "handle_response"
+SERVICE_CLEAN_ROOM = "clean_room"
 
 ATTR_ENTRY_ID = "entry_id"
 ATTR_RESPONSE = "response"

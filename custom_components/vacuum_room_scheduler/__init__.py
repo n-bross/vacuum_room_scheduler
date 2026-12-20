@@ -87,6 +87,7 @@ from .const import (
     ROOM_MODE_OFF,
     ROOM_MODE_OPTIONS,
     REMINDER_MINUTES,
+    SERVICE_CLEAN_ROOM,
     SERVICE_HANDLE_RESPONSE,
     START_CONFIRM_TIMEOUT_MINUTES,
     STORAGE_VERSION,
@@ -266,6 +267,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
     if not hass.data[DOMAIN].get(DATA_SERVICES_REGISTERED):
         _register_services(hass)
+        _register_clean_room_service(hass)
         hass.data[DOMAIN][DATA_SERVICES_REGISTERED] = True
 
     return True
@@ -339,6 +341,33 @@ def _register_services(hass: HomeAssistant) -> None:
                 vol.Required(ATTR_RESPONSE): cv.string,
                 vol.Optional(ATTR_ROOM): cv.string,
                 vol.Optional(ATTR_MODE): cv.string,
+                vol.Optional(ATTR_ENTRY_ID): cv.string,
+            }
+        ),
+    )
+
+
+def _register_clean_room_service(hass: HomeAssistant) -> None:
+    """Register clean_room: clean one room now (for voice assistants, buttons)."""
+
+    async def _async_clean_room(call: ServiceCall) -> None:
+        room = call.data[ATTR_ROOM]
+        managers = [
+            manager
+            for manager in _select_managers(hass, call.data.get(ATTR_ENTRY_ID))
+            if manager._resolve_room_name(room) is not None
+        ]
+        if not managers:
+            raise HomeAssistantError(f"Unknown room {room}")
+        await managers[0].async_clean_room_now(room)
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_CLEAN_ROOM,
+        _async_clean_room,
+        schema=vol.Schema(
+            {
+                vol.Required(ATTR_ROOM): cv.string,
                 vol.Optional(ATTR_ENTRY_ID): cv.string,
             }
         ),
@@ -1072,6 +1101,26 @@ class VacuumRoomSchedulerManager:
                 self.entry, options={**self.entry.options, CONF_ROOMS: rooms}
             )
 
+    async def async_clean_room_now(self, room: str) -> None:
+        """Clean a room right away on request (voice, button), whatever the plan says.
+
+        Uses the room's cleaning setting; presence and the time window do not
+        apply. The run is credited like an automatic one.
+        """
+        name = self._resolve_room_name(room)
+        if name is None:
+            raise HomeAssistantError(
+                f"Unknown room {room}; known: {', '.join(sorted(self.rooms))}"
+            )
+        mode = CLEAN_MODE_MOP if self.get_room_mode(name) == CLEAN_MODE_MOP else CLEAN_MODE_VACUUM
+        result = await self._async_start_room_clean(
+            name, mode, reason="manual", ignore_presence=True, ignore_window=True
+        )
+        if result == START_BUSY:
+            raise HomeAssistantError("The vacuum is busy")
+        if result != START_OK:
+            raise HomeAssistantError(f"The vacuum did not start ({result})")
+
     def get_vacuum_segments(self) -> dict[int, str]:
         """Return segment id -> room name as reported by the vacuum's map."""
         return {
@@ -1525,11 +1574,13 @@ class VacuumRoomSchedulerManager:
             "Please clear the path."
         )
 
-    def _start_block_reason(self, ignore_presence: bool = False) -> str | None:
+    def _start_block_reason(
+        self, ignore_presence: bool = False, ignore_window: bool = False
+    ) -> str | None:
         """Return why a start is not allowed right now, or None."""
         if not ignore_presence and self._is_someone_home():
             return START_BLOCKED_PRESENCE
-        if not self._is_in_time_window(dt_util.now()):
+        if not ignore_window and not self._is_in_time_window(dt_util.now()):
             return START_BLOCKED_WINDOW
         return None
 
@@ -1540,7 +1591,12 @@ class VacuumRoomSchedulerManager:
         return _is_vacuum_active_state(self.hass.states.get(self.vacuum_entity_id))
 
     async def _async_start_room_clean(
-        self, room: str, mode: str, reason: str, ignore_presence: bool = False
+        self,
+        room: str,
+        mode: str,
+        reason: str,
+        ignore_presence: bool = False,
+        ignore_window: bool = False,
     ) -> str:
         """Request cleaning of one room segment if conditions are met.
 
@@ -1548,7 +1604,7 @@ class VacuumRoomSchedulerManager:
         history is only updated once the run finishes (see
         `_async_handle_vacuum_state_change`).
         """
-        blocked = self._start_block_reason(ignore_presence)
+        blocked = self._start_block_reason(ignore_presence, ignore_window)
         if blocked is not None:
             _LOGGER.info(
                 "Skipping room %s (%s/%s): blocked by %s", room, mode, reason, blocked
@@ -1570,7 +1626,7 @@ class VacuumRoomSchedulerManager:
         self._start_in_flight = True
         try:
             result = await self._async_dispatch_clean(
-                room, mode, segment_id, ignore_presence
+                room, mode, segment_id, ignore_presence, ignore_window
             )
         finally:
             self._start_in_flight = False
@@ -1602,7 +1658,12 @@ class VacuumRoomSchedulerManager:
         return START_OK
 
     async def _async_dispatch_clean(
-        self, room: str, mode: str, segment_id: int, ignore_presence: bool = False
+        self,
+        room: str,
+        mode: str,
+        segment_id: int,
+        ignore_presence: bool = False,
+        ignore_window: bool = False,
     ) -> str:
         """Send the clean command, trying integration-specific variants in turn."""
         await self._async_set_robot_cleaning_mode(room)
@@ -1629,7 +1690,7 @@ class VacuumRoomSchedulerManager:
         for index, (service, data) in enumerate(attempts):
             if index:
                 # Conditions may have changed while the previous call was awaited.
-                blocked = self._start_block_reason(ignore_presence)
+                blocked = self._start_block_reason(ignore_presence, ignore_window)
                 if blocked is not None:
                     _LOGGER.info(
                         "Not retrying start for room %s (%s): blocked by %s",
