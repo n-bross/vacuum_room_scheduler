@@ -10,7 +10,8 @@
       "duplicate_room": "Dieser Raum ist bereits in der Liste vorhanden.",
       "tts_entity_required": "tts.speak braucht eine TTS-Entität. Wähle eine aus oder nutze einen älteren Service wie tts.google_translate_say.",
       "invalid_room_name": "Bitte einen Raumnamen eingeben.",
-      "duplicate_area_mapping": "Dieser Bereich ist bereits einem anderen Raum zugeordnet."
+      "duplicate_area_mapping": "Dieser Bereich ist bereits einem anderen Raum zugeordnet.",
+      "invalid_notify_service": "Bitte eine vollständige Service-ID wie notify.mobile_app_handy verwenden oder das Feld leer lassen."
     },
     "step": {
       "user": {
@@ -22,6 +23,7 @@
           "tts_service": "TTS-Service",
           "tts_entity_id": "TTS-Entität (nötig für tts.speak)",
           "media_player_entity_id": "Media-Player-Entität",
+          "notify_service": "Benachrichtigungs-Dienst bei Fehlern (optional, z. B. notify.mobile_app_handy)",
           "vacuum_interval_days": "Saugen-Intervall in Tagen",
           "mop_interval_days": "Wischen-Intervall in Tagen",
           "prompt_cooldown_hours": "Wartezeit bis zur nächsten Nachfrage in Stunden",
@@ -65,7 +67,8 @@
       "duplicate_room": "Dieser Raum ist bereits in der Liste vorhanden.",
       "tts_entity_required": "tts.speak braucht eine TTS-Entität. Wähle eine aus oder nutze einen älteren Service wie tts.google_translate_say.",
       "invalid_room_name": "Bitte einen Raumnamen eingeben.",
-      "duplicate_area_mapping": "Dieser Bereich ist bereits einem anderen Raum zugeordnet."
+      "duplicate_area_mapping": "Dieser Bereich ist bereits einem anderen Raum zugeordnet.",
+      "invalid_notify_service": "Bitte eine vollständige Service-ID wie notify.mobile_app_handy verwenden oder das Feld leer lassen."
     },
     "step": {
       "user": {
@@ -77,6 +80,7 @@
           "tts_service": "TTS-Service",
           "tts_entity_id": "TTS-Entität (nötig für tts.speak)",
           "media_player_entity_id": "Media-Player-Entität",
+          "notify_service": "Benachrichtigungs-Dienst bei Fehlern (optional, z. B. notify.mobile_app_handy)",
           "vacuum_interval_days": "Saugen-Intervall in Tagen",
           "mop_interval_days": "Wischen-Intervall in Tagen",
           "prompt_cooldown_hours": "Wartezeit bis zur nächsten Nachfrage in Stunden",
@@ -110,6 +114,208 @@
         "data": {
           "area_id": "Bereich"
         }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "status": {
+        "name": "Status",
+        "state": {
+          "off": "Automatik aus",
+          "cleaning": "Reinigt",
+          "idle": "Alles sauber",
+          "waiting_presence": "Fällig, wartet bis niemand zu Hause ist",
+          "waiting_window": "Fällig, wartet auf das Zeitfenster",
+          "due": "Fällig, startet gleich",
+          "waiting_answer": "Fällig, wartet auf deine Antwort",
+          "will_ask": "Fällig, fragt vor dem Reinigen nach"
+        }
+      },
+      "next_step": {
+        "name": "Nächster Schritt"
+      }
+    },
+    "switch": {
+      "automation": {
+        "name": "Automatik"
+      },
+      "vacation_mode": {
+        "name": "Urlaubsmodus"
+      },
+      "room_own_settings": {
+        "name": "{room} eigene Einstellungen"
+      },
+      "quiet_monday": {
+        "name": "Ruhetag Montag"
+      },
+      "quiet_tuesday": {
+        "name": "Ruhetag Dienstag"
+      },
+      "quiet_wednesday": {
+        "name": "Ruhetag Mittwoch"
+      },
+      "quiet_thursday": {
+        "name": "Ruhetag Donnerstag"
+      },
+      "quiet_friday": {
+        "name": "Ruhetag Freitag"
+      },
+      "quiet_saturday": {
+        "name": "Ruhetag Samstag"
+      },
+      "quiet_sunday": {
+        "name": "Ruhetag Sonntag"
+      }
+    },
+    "select": {
+      "room_mode": {
+        "name": "{room} Reinigung",
+        "state": {
+          "both": "Saugen und Wischen",
+          "vacuum": "Nur saugen",
+          "mop": "Nur wischen",
+          "off": "Aus"
+        }
+      },
+      "when_home": {
+        "name": "{room}: wenn jemand zu Hause ist",
+        "state": {
+          "ask": "Warten, nach ein paar Tagen nachfragen",
+          "wait": "Warten, bis niemand da ist",
+          "clean": "Trotzdem reinigen"
+        }
+      },
+      "segment_area": {
+        "name": "Saugerraum {segment}",
+        "state": {
+          "none": "Nicht zugewiesen"
+        }
+      },
+      "default_mode": {
+        "name": "Alle Räume: Reinigung",
+        "state": {
+          "both": "Saugen und Wischen",
+          "vacuum": "Nur saugen",
+          "mop": "Nur wischen",
+          "off": "Aus"
+        }
+      },
+      "default_when_home": {
+        "name": "Alle Räume: wenn jemand da ist",
+        "state": {
+          "ask": "Warten, nach ein paar Tagen nachfragen",
+          "wait": "Warten, bis niemand da ist",
+          "clean": "Trotzdem reinigen"
+        }
+      }
+    },
+    "button": {
+      "sync_rooms": {
+        "name": "Räume synchronisieren"
+      }
+    },
+    "number": {
+      "room_interval": {
+        "name": "{room} Intervall"
+      },
+      "ask_after_days": {
+        "name": "{room} nachfragen nach Tagen"
+      },
+      "default_interval": {
+        "name": "Alle Räume: Intervall"
+      },
+      "default_ask_after": {
+        "name": "Alle Räume: nachfragen nach Tagen"
+      }
+    },
+    "time": {
+      "window_start": {
+        "name": "Reinigen ab"
+      },
+      "window_end": {
+        "name": "Reinigen bis"
+      }
+    }
+  },
+  "services": {
+    "handle_response": {
+      "name": "Antwort verarbeiten",
+      "description": "Gibt eine gesprochene oder getippte Antwort (jetzt, in 2 Stunden, in 3 Tagen) an den Planer weiter.",
+      "fields": {
+        "response": {
+          "name": "Antwort",
+          "description": "Zum Beispiel: jetzt, in 2 Stunden, in 3 Tagen."
+        },
+        "room": {
+          "name": "Raum",
+          "description": "Raum, für den die Antwort gilt (optional)."
+        },
+        "mode": {
+          "name": "Modus",
+          "description": "vacuum (saugen) oder mop (wischen) (optional)."
+        },
+        "entry_id": {
+          "name": "Eintrags-ID",
+          "description": "Nur für diesen Eintrag (optional)."
+        }
+      }
+    },
+    "clean_room": {
+      "name": "Raum jetzt reinigen",
+      "description": "Reinigt einen Raum sofort mit seiner Reinigungs-Einstellung, auch wenn jemand da ist oder außerhalb des Zeitfensters.",
+      "fields": {
+        "room": {
+          "name": "Raum",
+          "description": "Name des Raums, z. B. Küche."
+        },
+        "entry_id": {
+          "name": "Entry ID",
+          "description": "Optional config entry id."
+        },
+        "repeats": {
+          "name": "Durchgänge",
+          "description": "Wie oft der Raum gereinigt wird."
+        }
+      }
+    }
+  },
+  "config_subentries": {
+    "voice_command": {
+      "entry_type": "Sprachbefehl",
+      "initiate_flow": {
+        "user": "Sprachbefehl hinzufügen",
+        "reconfigure": "Sprachbefehl ändern"
+      },
+      "step": {
+        "user": {
+          "title": "Sprachbefehl",
+          "data": {
+            "name": "Name (das sagst du)",
+            "rooms": "Räume",
+            "repeats": "Durchgänge"
+          },
+          "data_description": {
+            "rooms": "Leer lassen = alle Räume.",
+            "repeats": "Wie oft er jeden Raum bei diesem Befehl reinigt."
+          },
+          "description": "Legt einen Knopf mit diesem Namen an. Über die HomeKit-Bridge erscheint er in Apple Home, und Siri kann ihn drücken (z. B. „Hey Siri, Küche sauber machen“)."
+        },
+        "reconfigure": {
+          "title": "Sprachbefehl",
+          "data": {
+            "name": "Name (das sagst du)",
+            "rooms": "Räume",
+            "repeats": "Durchgänge"
+          },
+          "data_description": {
+            "rooms": "Leer lassen = alle Räume.",
+            "repeats": "Wie oft er jeden Raum bei diesem Befehl reinigt."
+          }
+        }
+      },
+      "abort": {
+        "reconfigure_successful": "Sprachbefehl gespeichert."
       }
     }
   }

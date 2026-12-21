@@ -83,6 +83,62 @@ def discover_floor_area_options(hass: HomeAssistant, entity_id: str) -> dict[str
     return options
 
 
+def discover_assignable_areas(hass: HomeAssistant, entity_id: str) -> dict[str, str]:
+    """Return area id -> name of the areas a vacuum room can be assigned to.
+
+    Areas on the vacuum's floor; all areas when no floor is known.
+    """
+    area_entries, _ = _discover_floor_area_entries(hass, entity_id)
+    if not area_entries:
+        area_entries = list(ar.async_get(hass).areas.values())
+    return {
+        area.id: (area.name or area.id).strip()
+        for area in sorted(area_entries, key=lambda item: (item.name or "").casefold())
+        if area.id
+    }
+
+
+# Preset room names of vacuum apps (Dreame, Roborock, ...) and the area names
+# they usually correspond to in a German or English Home Assistant setup.
+VACUUM_ROOM_ALIASES: dict[str, tuple[str, ...]] = {
+    "living room": ("Wohnzimmer",),
+    "master bedroom": ("Schlafzimmer",),
+    "bedroom": ("Schlafzimmer",),
+    "secondary bedroom": ("Kinderzimmer", "Gästezimmer"),
+    "kitchen": ("Küche",),
+    "dining room": ("Esszimmer",),
+    "bathroom": ("Bad", "Badezimmer"),
+    "balcony": ("Balkon",),
+    "hallway": ("Flur", "Eingang", "Diele"),
+    "study": ("Arbeitszimmer", "Büro"),
+    "office": ("Büro", "Arbeitszimmer"),
+    "utility room": ("Hauswirtschaftsraum", "Abstellraum"),
+    "closet": ("Ankleide", "Abstellkammer"),
+}
+
+
+def suggest_room_for_segment(
+    hass: HomeAssistant, entity_id: str, vacuum_room_name: str
+) -> tuple[str, str | None]:
+    """Return (room name, area id) for a room reported by the vacuum.
+
+    Prefers a same-floor area whose name or alias matches the vacuum's name or
+    one of its usual translations; otherwise keeps the vacuum's name.
+    """
+    candidates = [
+        vacuum_room_name,
+        *VACUUM_ROOM_ALIASES.get(_normalize_name(vacuum_room_name), ()),
+    ]
+    area_reg = ar.async_get(hass)
+    for candidate in candidates:
+        area_id = match_room_to_floor_area(hass, entity_id, candidate)
+        if area_id is None:
+            continue
+        area = area_reg.async_get_area(area_id)
+        return (area.name if area is not None else candidate), area_id
+    return vacuum_room_name, None
+
+
 def match_room_to_floor_area(hass: HomeAssistant, entity_id: str, room_name: str) -> str | None:
     """Find the best matching area id for a vacuum room name."""
     area_entries, _ = _discover_floor_area_entries(hass, entity_id)

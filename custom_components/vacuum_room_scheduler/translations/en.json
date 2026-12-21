@@ -10,7 +10,8 @@
       "duplicate_room": "This room already exists in the list.",
       "tts_entity_required": "tts.speak needs a TTS entity. Select one or use a legacy service such as tts.google_translate_say.",
       "invalid_room_name": "Enter a room name.",
-      "duplicate_area_mapping": "This area is already mapped to another room."
+      "duplicate_area_mapping": "This area is already mapped to another room.",
+      "invalid_notify_service": "Use a full service id such as notify.mobile_app_phone, or leave it empty."
     },
     "step": {
       "user": {
@@ -22,6 +23,7 @@
           "tts_service": "TTS service",
           "tts_entity_id": "TTS entity (required for tts.speak)",
           "media_player_entity_id": "Media player entity",
+          "notify_service": "Notify service for failures (optional, e.g. notify.mobile_app_phone)",
           "vacuum_interval_days": "Vacuum interval in days",
           "mop_interval_days": "Mop interval in days",
           "prompt_cooldown_hours": "Prompt cooldown in hours",
@@ -65,7 +67,8 @@
       "duplicate_room": "This room already exists in the list.",
       "tts_entity_required": "tts.speak needs a TTS entity. Select one or use a legacy service such as tts.google_translate_say.",
       "invalid_room_name": "Enter a room name.",
-      "duplicate_area_mapping": "This area is already mapped to another room."
+      "duplicate_area_mapping": "This area is already mapped to another room.",
+      "invalid_notify_service": "Use a full service id such as notify.mobile_app_phone, or leave it empty."
     },
     "step": {
       "user": {
@@ -77,6 +80,7 @@
           "tts_service": "TTS service",
           "tts_entity_id": "TTS entity (required for tts.speak)",
           "media_player_entity_id": "Media player entity",
+          "notify_service": "Notify service for failures (optional, e.g. notify.mobile_app_phone)",
           "vacuum_interval_days": "Vacuum interval in days",
           "mop_interval_days": "Mop interval in days",
           "prompt_cooldown_hours": "Prompt cooldown in hours",
@@ -110,6 +114,208 @@
         "data": {
           "area_id": "Area"
         }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "status": {
+        "name": "Status",
+        "state": {
+          "off": "Automation off",
+          "cleaning": "Cleaning",
+          "idle": "All clean",
+          "waiting_presence": "Due, waiting until nobody is home",
+          "waiting_window": "Due, waiting for the time window",
+          "due": "Due, starting soon",
+          "waiting_answer": "Due, waiting for your answer",
+          "will_ask": "Due, asks before cleaning"
+        }
+      },
+      "next_step": {
+        "name": "Next step"
+      }
+    },
+    "switch": {
+      "automation": {
+        "name": "Automation"
+      },
+      "vacation_mode": {
+        "name": "Vacation mode"
+      },
+      "room_own_settings": {
+        "name": "{room} own settings"
+      },
+      "quiet_monday": {
+        "name": "No cleaning on Monday"
+      },
+      "quiet_tuesday": {
+        "name": "No cleaning on Tuesday"
+      },
+      "quiet_wednesday": {
+        "name": "No cleaning on Wednesday"
+      },
+      "quiet_thursday": {
+        "name": "No cleaning on Thursday"
+      },
+      "quiet_friday": {
+        "name": "No cleaning on Friday"
+      },
+      "quiet_saturday": {
+        "name": "No cleaning on Saturday"
+      },
+      "quiet_sunday": {
+        "name": "No cleaning on Sunday"
+      }
+    },
+    "select": {
+      "room_mode": {
+        "name": "{room} cleaning",
+        "state": {
+          "both": "Vacuum and mop",
+          "vacuum": "Vacuum only",
+          "mop": "Mop only",
+          "off": "Off"
+        }
+      },
+      "when_home": {
+        "name": "{room}: when someone is home",
+        "state": {
+          "ask": "Wait, ask after a few days",
+          "wait": "Wait until nobody is home",
+          "clean": "Clean anyway"
+        }
+      },
+      "segment_area": {
+        "name": "Vacuum room {segment}",
+        "state": {
+          "none": "Not assigned"
+        }
+      },
+      "default_mode": {
+        "name": "All rooms cleaning",
+        "state": {
+          "both": "Vacuum and mop",
+          "vacuum": "Vacuum only",
+          "mop": "Mop only",
+          "off": "Off"
+        }
+      },
+      "default_when_home": {
+        "name": "All rooms when someone is home",
+        "state": {
+          "ask": "Wait, ask after a few days",
+          "wait": "Wait until nobody is home",
+          "clean": "Clean anyway"
+        }
+      }
+    },
+    "button": {
+      "sync_rooms": {
+        "name": "Synchronize rooms"
+      }
+    },
+    "number": {
+      "room_interval": {
+        "name": "{room} interval"
+      },
+      "ask_after_days": {
+        "name": "{room} ask after days"
+      },
+      "default_interval": {
+        "name": "All rooms interval"
+      },
+      "default_ask_after": {
+        "name": "All rooms ask after days"
+      }
+    },
+    "time": {
+      "window_start": {
+        "name": "Cleaning from"
+      },
+      "window_end": {
+        "name": "Cleaning until"
+      }
+    }
+  },
+  "services": {
+    "handle_response": {
+      "name": "Handle response",
+      "description": "Pass a spoken or typed answer (now, in 2 hours, in 3 days) to the scheduler.",
+      "fields": {
+        "response": {
+          "name": "Response",
+          "description": "For example: now, in 2 hours, in 3 days."
+        },
+        "room": {
+          "name": "Room",
+          "description": "Room the answer is for (optional)."
+        },
+        "mode": {
+          "name": "Mode",
+          "description": "vacuum or mop (optional)."
+        },
+        "entry_id": {
+          "name": "Entry ID",
+          "description": "Only for this config entry (optional)."
+        }
+      }
+    },
+    "clean_room": {
+      "name": "Clean room now",
+      "description": "Cleans one room right away with its cleaning setting, even if someone is home or it is outside the time window.",
+      "fields": {
+        "room": {
+          "name": "Room",
+          "description": "Name of the room, e.g. Küche."
+        },
+        "entry_id": {
+          "name": "Entry ID",
+          "description": "Optional config entry id."
+        },
+        "repeats": {
+          "name": "Passes",
+          "description": "How many times the room is cleaned."
+        }
+      }
+    }
+  },
+  "config_subentries": {
+    "voice_command": {
+      "entry_type": "Voice command",
+      "initiate_flow": {
+        "user": "Add voice command",
+        "reconfigure": "Change voice command"
+      },
+      "step": {
+        "user": {
+          "title": "Voice command",
+          "data": {
+            "name": "Name (what you say)",
+            "rooms": "Rooms",
+            "repeats": "Passes"
+          },
+          "data_description": {
+            "rooms": "Leave empty to clean every room.",
+            "repeats": "How many times the robot cleans each room for this command."
+          },
+          "description": "Creates a button with this name. Through the HomeKit bridge it shows up in Apple Home, so Siri can press it."
+        },
+        "reconfigure": {
+          "title": "Voice command",
+          "data": {
+            "name": "Name (what you say)",
+            "rooms": "Rooms",
+            "repeats": "Passes"
+          },
+          "data_description": {
+            "rooms": "Leave empty to clean every room.",
+            "repeats": "How many times the robot cleans each room for this command."
+          }
+        }
+      },
+      "abort": {
+        "reconfigure_successful": "Voice command saved."
       }
     }
   }

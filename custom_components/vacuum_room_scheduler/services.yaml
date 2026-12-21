@@ -1,0 +1,43 @@
+handle_response:
+  fields:
+    response:
+      required: true
+      example: "in 2 Stunden"
+      selector:
+        text:
+    room:
+      example: "Küche"
+      selector:
+        text:
+    repeats:
+      default: 1
+      selector:
+        number:
+          min: 1
+          max: 3
+    mode:
+      example: "vacuum"
+      selector:
+        select:
+          options:
+            - vacuum
+            - mop
+    entry_id:
+      selector:
+        text:
+clean_room:
+  fields:
+    room:
+      required: true
+      example: "Küche"
+      selector:
+        text:
+    repeats:
+      default: 1
+      selector:
+        number:
+          min: 1
+          max: 3
+    entry_id:
+      selector:
+        text:

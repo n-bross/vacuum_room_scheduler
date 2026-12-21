@@ -16,6 +16,7 @@ from .const import (
     CONF_MAX_DAYS,
     CONF_MEDIA_PLAYER_ENTITY_ID,
     CONF_MOP_INTERVAL_DAYS,
+    CONF_NOTIFY_SERVICE,
     CONF_PROMPT_COOLDOWN_HOURS,
     CONF_PRESENCE_ENTITY_ID,
     CONF_ROOM_NAME,
@@ -33,7 +34,12 @@ from .const import (
     DEFAULT_VACUUM_INTERVAL_DAYS,
     DEFAULT_WINDOW_END,
     DEFAULT_WINDOW_START,
+    CONF_COMMAND_ROOMS,
+    CONF_REPEATS,
+    DATA_MANAGERS,
     DOMAIN,
+    MAX_REPEATS,
+    SUBENTRY_VOICE_COMMAND,
     TTS_SPEAK_SERVICE,
 )
 from .room_discovery import (
@@ -65,6 +71,9 @@ def _validate_base_input(user_input: dict[str, Any]) -> str | None:
         return "invalid_tts_service"
     if tts_service == TTS_SPEAK_SERVICE and not user_input.get(CONF_TTS_ENTITY_ID):
         return "tts_entity_required"
+    notify_service = str(user_input.get(CONF_NOTIFY_SERVICE) or "").strip()
+    if notify_service and not valid_entity_id(notify_service):
+        return "invalid_notify_service"
     return None
 
 
@@ -316,6 +325,14 @@ class VacuumRoomSchedulerConfigFlow(
         """Return options flow handler."""
         return VacuumRoomSchedulerOptionsFlow(config_entry)
 
+    @classmethod
+    @callback
+    def async_get_supported_subentry_types(
+        cls, config_entry: config_entries.ConfigEntry
+    ) -> dict[str, type[config_entries.ConfigSubentryFlow]]:
+        """Voice commands are added and changed as sub entries."""
+        return {SUBENTRY_VOICE_COMMAND: VoiceCommandSubentryFlow}
+
     async def async_step_user(self, user_input: dict[str, Any] | None = None):
         """Handle the initial step."""
         errors: dict[str, str] = {}
@@ -378,6 +395,7 @@ class VacuumRoomSchedulerOptionsFlow(_RoomStepsMixin, config_entries.OptionsFlow
             CONF_PRESENCE_ENTITY_ID: merged_data.get(CONF_PRESENCE_ENTITY_ID, ""),
             CONF_TTS_SERVICE: merged_data.get(CONF_TTS_SERVICE, ""),
             CONF_TTS_ENTITY_ID: merged_data.get(CONF_TTS_ENTITY_ID, ""),
+            CONF_NOTIFY_SERVICE: merged_data.get(CONF_NOTIFY_SERVICE, ""),
             CONF_MEDIA_PLAYER_ENTITY_ID: merged_data.get(CONF_MEDIA_PLAYER_ENTITY_ID, ""),
             CONF_MAX_DAYS: int(merged_data.get(CONF_MAX_DAYS, DEFAULT_MAX_DAYS)),
             CONF_VACUUM_INTERVAL_DAYS: int(
@@ -418,7 +436,11 @@ class VacuumRoomSchedulerOptionsFlow(_RoomStepsMixin, config_entries.OptionsFlow
                 previous_vacuum = self._base_data.get(CONF_VACUUM_ENTITY_ID)
                 # A cleared optional field is absent; store it explicitly so it
                 # overrides a value from the original entry data.
-                self._base_data = {CONF_TTS_ENTITY_ID: "", **user_input}
+                self._base_data = {
+                    CONF_TTS_ENTITY_ID: "",
+                    CONF_NOTIFY_SERVICE: "",
+                    **user_input,
+                }
                 vacuum_changed = (
                     self._base_data[CONF_VACUUM_ENTITY_ID] != previous_vacuum
                 )
@@ -485,6 +507,12 @@ def _build_base_schema(defaults: dict[str, Any]) -> vol.Schema:
             ): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain="media_player")
             ),
+            vol.Optional(
+                CONF_NOTIFY_SERVICE,
+                description={
+                    "suggested_value": defaults.get(CONF_NOTIFY_SERVICE) or None
+                },
+            ): selector.TextSelector(selector.TextSelectorConfig()),
             vol.Required(
                 CONF_VACUUM_INTERVAL_DAYS,
                 default=int(
@@ -640,3 +668,75 @@ def _discover_rooms_for_vacuum(
     _LOGGER.debug("Discovery status for %s: %s", vacuum_entity_id, status)
 
     return rooms, status
+
+
+class VoiceCommandSubentryFlow(config_entries.ConfigSubentryFlow):
+    """Add or change a voice command: a button that cleans some rooms (or all).
+
+    The button carries the command's name, so in Apple Home and for Siri it is
+    exactly what the user typed ("Küche sauber machen").
+    """
+
+    async def async_step_user(self, user_input: dict[str, Any] | None = None):
+        """Add a voice command."""
+        if user_input is not None:
+            title, data = _voice_command(user_input)
+            return self.async_create_entry(title=title, data=data)
+        return self.async_show_form(step_id="user", data_schema=self._schema({}))
+
+    async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None):
+        """Change a voice command."""
+        subentry = self._get_reconfigure_subentry()
+        if user_input is not None:
+            title, data = _voice_command(user_input, subentry.data)
+            return self.async_update_and_abort(
+                self._get_entry(), subentry, title=title, data=data
+            )
+        defaults = {
+            "name": subentry.title,
+            CONF_COMMAND_ROOMS: list(subentry.data.get(CONF_COMMAND_ROOMS) or []),
+            CONF_REPEATS: subentry.data.get(CONF_REPEATS, 1),
+        }
+        return self.async_show_form(step_id="reconfigure", data_schema=self._schema(defaults))
+
+    def _schema(self, defaults: dict[str, Any]) -> vol.Schema:
+        entry = self._get_entry()
+        manager = self.hass.data.get(DOMAIN, {}).get(DATA_MANAGERS, {}).get(entry.entry_id)
+        if manager is not None:
+            rooms = sorted(manager.rooms)
+        else:
+            rooms = sorted(
+                str(room.get(CONF_ROOM_NAME))
+                for room in {**entry.data, **entry.options}.get(CONF_ROOMS, [])
+                if isinstance(room, dict) and room.get(CONF_ROOM_NAME)
+            )
+        return vol.Schema(
+            {
+                vol.Required("name", default=defaults.get("name", vol.UNDEFINED)): str,
+                vol.Optional(
+                    CONF_COMMAND_ROOMS, default=defaults.get(CONF_COMMAND_ROOMS, [])
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(options=rooms, multiple=True)
+                ),
+                vol.Required(
+                    CONF_REPEATS, default=defaults.get(CONF_REPEATS, 1)
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=1, max=MAX_REPEATS, step=1, mode=selector.NumberSelectorMode.BOX
+                    )
+                ),
+            }
+        )
+
+
+def _voice_command(
+    user_input: dict[str, Any], old: Any = None
+) -> tuple[str, dict[str, Any]]:
+    """Title and data of a voice command from the form (no rooms = all rooms)."""
+    data: dict[str, Any] = {
+        CONF_COMMAND_ROOMS: list(user_input.get(CONF_COMMAND_ROOMS) or []),
+        CONF_REPEATS: int(user_input.get(CONF_REPEATS) or 1),
+    }
+    if old and old.get("legacy_id"):
+        data["legacy_id"] = old["legacy_id"]
+    return str(user_input["name"]).strip(), data

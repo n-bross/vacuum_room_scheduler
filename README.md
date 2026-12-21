@@ -21,6 +21,34 @@ Home Assistant custom integration (`vacuum_room_scheduler`) that tracks room cle
 - Sends a reminder TTS about 10 minutes before a scheduled clean
 - Supports preferred cleaning time window (for example 09:00-17:00)
 
+### Controls (English)
+
+The integration device gets these entities, so everything can be changed with one tap:
+
+- `switch.…_automation`: turns automatic cleaning on/off. Off also drops pending schedules and stops prompts; finished runs are still recorded.
+- `switch.…_vacation_mode`: every interval ×3 (at least 7 days), no TTS prompts.
+- `select.…_<room>_when_someone_is_home`: per room what happens when the room is due while someone is home:
+  - **Ask on the phone** (default): sends a notification with "Yes, now" / "No" buttons (Home Assistant companion app, needs the notify service below). "Yes" starts the room right away, "No" leaves it until the next question (after the prompt cooldown) or until nobody is home. Without a notify service it asks by voice (TTS) as before.
+  - **Wait until nobody is home**: no question, cleans once everybody has left.
+  - **Clean anyway**: cleans even while someone is home.
+
+  When nobody is home, due rooms are always cleaned automatically (within the time window). Questions are only sent within the time window and only when the room is overdue by its interval; an open question disappears from the phone once the room gets cleaned.
+- `number.…_<room>_interval`: per room every how many days (1-30) it is cleaned, vacuum and mop together. Defaults to the vacuum interval from the settings.
+- `select.…_<room>_cleaning`: per room vacuum and mop (default), vacuum only, mop only, or off. If the vacuum has a `select.<vacuum>_cleaning_mode` entity (e.g. Dreame), it is switched to the matching mode before each start.
+- `button.…_synchronize_rooms`: takes over rooms that are new on the vacuum's map (named after the matching Home Assistant area when possible, e.g. "Master Bedroom" -> "Schlafzimmer"). Rooms that are no longer on the map are reported and skipped until they are back.
+- **All rooms + exceptions:** `number.…_all_rooms_interval`, `select.…_all_rooms_cleaning`, `select.…_all_rooms_when_someone_is_home` and `number.…_all_rooms_ask_after_days` apply to every room. `switch.…_<room>_own_settings` gives one room its own values (changing any of its controls turns it on); off, it follows all rooms again. Existing per-room values are migrated: the most common value becomes the setting for all rooms, rooms that differ keep theirs.
+- Service `vacuum_room_scheduler.clean_room` (`room: Küche`): cleans one room right away (optional `repeats`) with its cleaning setting, regardless of presence and time window, and credits the run. Handy behind a script for Siri shortcuts ("Küche sauber machen").
+- **Voice commands** (Settings → Devices & services → Vacuum Room Scheduler → *Add voice command*): name, rooms (empty = every room) and passes (1–3). Each one becomes a button with exactly that name and no device prefix, so through the HomeKit bridge Siri can press it ("Hey Siri, Küche sauber machen"). One command per room plus "Clean everything" are created once; change or delete them like any sub entry. There is also a "Send <vacuum> home" button.
+- `time.…_cleaning_from` / `time.…_cleaning_until` set the time window (also night rest), `switch.…_no_cleaning_on_<weekday>` makes a weekday a quiet day. Both only stop automatic cleaning; buttons and the service still work.
+- `select.…_vacuum_room_<name>_<id>`: one per room on the vacuum's map. Pick the Home Assistant area it belongs to, or "Not assigned" to leave it out. Moving an area to another vacuum room keeps its settings. New map rooms get their select automatically.
+- `number.…_<room>_ask_after_days` (per room, default 2): while someone is home, a due room set to "Wait, ask after a few days" is cleaned as soon as nobody is home; only if it stays overdue this many days does the phone ask.
+- `sensor.…_next_step`: when the scheduler next acts (starts, asks on the phone, or the next room is due). Its `plan` attribute lists per room the modes, the action (`clean`, `ask`, `answer`, `wait_home`, `planned`) and the time; `scripts/make_dashboard.py` turns it into a readable list.
+- `sensor.…_status`: what is happening right now (automation off, cleaning, all clean, due and waiting for your answer, due but waiting for nobody home, due but waiting for the time window, due). Attributes list due rooms and the last failure.
+
+### Failure notifications (English)
+
+When the vacuum rejects a start, does not start within 15 minutes, ends a run in an error state, or cleans with the wrong mode, the integration creates a persistent notification and, if configured, calls the optional notify service (for example `notify.mobile_app_phone`). Each kind of failure is sent at most once every 6 hours.
+
 ## Installation via HACS (English)
 
 1. Open HACS in Home Assistant.
@@ -101,6 +129,33 @@ event_data:
   - `in 3 Tagen`
 - Sendet etwa 10 Minuten vor geplanter Reinigung eine TTS-Erinnerung
 - Unterstützt ein bevorzugtes Zeitfenster (z. B. 09:00-17:00)
+
+### Bedienung (Deutsch)
+
+Das Gerät der Integration bekommt diese Entitäten, alles lässt sich per Knopfdruck ändern:
+
+- **Automatik** (Schalter): automatisches Reinigen an/aus. Aus verwirft auch geplante Termine und stoppt Nachfragen; fertige Läufe werden weiter erfasst.
+- **Urlaubsmodus** (Schalter): jedes Intervall ×3 (mindestens 7 Tage), keine TTS-Nachfragen.
+- **<Raum>: wenn jemand zu Hause ist** (Auswahl): pro Raum, was passiert, wenn der Raum fällig ist und jemand zu Hause ist:
+  - **Auf dem Handy nachfragen** (Standard): schickt eine Nachricht mit den Knöpfen „Ja, jetzt“ / „Nein“ (Home-Assistant-App, braucht den Benachrichtigungs-Dienst unten). „Ja“ startet den Raum sofort, „Nein“ lässt ihn bis zur nächsten Nachfrage (nach der eingestellten Wartezeit) oder bis niemand mehr zu Hause ist. Ohne Benachrichtigungs-Dienst wird wie bisher per Sprachansage gefragt.
+  - **Warten, bis niemand da ist**: keine Nachfrage, gereinigt wird, sobald alle weg sind.
+  - **Trotzdem reinigen**: reinigt auch, wenn jemand zu Hause ist.
+
+  Wenn niemand zu Hause ist, werden fällige Räume immer automatisch gereinigt (im Zeitfenster). Nachfragen kommen nur im Zeitfenster und nur, wenn der Raum sein Intervall überschritten hat; eine offene Nachfrage verschwindet vom Handy, sobald der Raum gereinigt wird.
+- **<Raum> Intervall** (Zahl): pro Raum alle wie viele Tage (1-30) gereinigt wird, Saugen und Wischen zusammen. Standard ist das Saugen-Intervall aus den Einstellungen.
+- **<Raum> Reinigung** (Auswahl): pro Raum Saugen und Wischen (Standard), nur saugen, nur wischen oder aus. Hat der Saugroboter eine Entität `select.<sauger>_cleaning_mode` (z. B. Dreame), wird sie vor jedem Start passend umgestellt.
+- **Räume synchronisieren** (Knopf): übernimmt Räume, die neu in der Karte des Saugroboters sind (wenn möglich mit dem Namen des passenden Home-Assistant-Bereichs, z. B. „Master Bedroom“ -> „Schlafzimmer“). Räume, die nicht mehr in der Karte sind, werden gemeldet und übersprungen, bis sie wieder da sind.
+- **Für alle Räume und Ausnahmen:** Intervall, Reinigung, „Wenn jemand da ist“ und „Nachfragen nach … Tagen“ gelten für alle Räume. Mit **„Eigene Einstellungen“** bekommt ein Raum eigene Werte (das passiert auch, sobald du einen seiner Werte änderst); aus, folgt er wieder allen Räumen. Das Dashboard zeigt vorne nur Plan, Roboter, Automatik, Urlaub und Räume; alles andere liegt unter „Einstellungen“.
+- **Sprachbefehle** (Einstellungen → Geräte & Dienste → Vacuum Room Scheduler → *Sprachbefehl hinzufügen*): Name, Räume (leer = alle) und Durchgänge (1–3). Jeder Befehl wird ein Knopf mit genau diesem Namen; über die HomeKit-Bridge drückt Siri ihn („Hey Siri, Küche sauber machen“). Einmalig angelegt werden ein Befehl pro Raum und „Alles sauber machen“; ändern oder löschen geht dort wie bei jedem Untereintrag. Dazu gibt es den Knopf „Stauberling nach Hause“.
+- **Nachtruhe und Ruhetage:** „Reinigen ab“ / „Reinigen bis“ legen fest, wann er automatisch loslegen darf, die Schalter „Ruhetag Montag“ … „Ruhetag Sonntag“ sperren ganze Tage. Knöpfe und Siri funktionieren trotzdem.
+- **Saugerraum …** (Auswahl, je Raum der Karte): ordnet einen Raum des Saugroboters einem Home-Assistant-Bereich zu oder nimmt ihn mit „Nicht zugewiesen“ aus dem Plan. Wird ein Bereich einem anderen Raum zugeordnet, wandert er mit seinen Einstellungen dorthin. Neue Räume der Karte bekommen ihre Auswahl automatisch.
+- **Nachfragen nach … Tagen** (pro Raum, Standard 2): Ist jemand da, wartet ein fälliger Raum mit „Warten, nach ein paar Tagen nachfragen“ einfach, bis niemand da ist. Erst wenn er so viele Tage überfällig bleibt, kommt die Frage aufs Handy.
+- **Nächster Schritt** (Sensor): wann der Planer als Nächstes etwas tut. Das Attribut `plan` sagt pro Raum, ob gesaugt und/oder gewischt wird, ob er startet, auf dem Handy fragt oder wartet, bis niemand da ist, und wann. Das Dashboard zeigt das als Liste.
+- **Status** (Sensor): was gerade passiert (Automatik aus, reinigt, alles sauber, fällig und wartet auf deine Antwort, fällig aber wartet bis niemand zu Hause ist, fällig aber wartet auf das Zeitfenster, fällig). Die Attribute zeigen fällige Räume und den letzten Fehler.
+
+### Benachrichtigung bei Fehlern (Deutsch)
+
+Wenn der Saugroboter einen Start ablehnt, nicht innerhalb von 15 Minuten losfährt, einen Lauf mit Fehler beendet oder im falschen Modus reinigt, erstellt die Integration eine Home-Assistant-Benachrichtigung und ruft, falls eingetragen, den optionalen Benachrichtigungs-Dienst auf (z. B. `notify.mobile_app_handy`). Jede Fehlerart wird höchstens alle 6 Stunden gemeldet.
 
 ## Installation über HACS (Deutsch)
 
