@@ -146,6 +146,41 @@ async def test_robot_cleaning_mode_follows_room_mode(hass: HomeAssistant) -> Non
     }
 
 
+async def test_mixed_mode_rooms_run_apart(hass: HomeAssistant) -> None:
+    commands = async_mock_service(hass, "vacuum", "send_command")
+    _entry_, manager = await _setup(hass)
+    selects = async_mock_service(hass, "select", "select_option")
+    hass.states.async_set(
+        "select.robot_cleaning_mode",
+        "sweeping_and_mopping",
+        {"options": ["sweeping", "mopping", "sweeping_and_mopping"]},
+    )
+    await manager.async_set_room_mode("Kitchen", "mop")
+    await manager.async_set_room_mode("Hall", "vacuum")
+    selects.clear()
+
+    await manager.async_clean_rooms_now(["Kitchen", "Hall"])
+    # Only the mop room goes into the mopping run.
+    assert commands[-1].data["params"] == {"segments": [16]}
+    assert selects[-1].data["option"] == "mopping"
+    hass.states.async_set("select.robot_cleaning_mode", "mopping", {
+        "options": ["sweeping", "mopping", "sweeping_and_mopping"]
+    })
+
+    await _set_vacuum(hass, "cleaning", cleaning_mode="Mopping")
+    await _set_vacuum(hass, "docked")
+    # The vacuum room follows in its own run once the first one ended.
+    assert commands[-1].data["params"] == {"segments": [17]}
+    assert selects[-1].data["option"] == "sweeping"
+    assert manager.get_last_cleaned("Kitchen", "mop") is not None
+    assert manager.get_last_cleaned("Hall", "vacuum") is None
+
+    await _set_vacuum(hass, "cleaning", cleaning_mode="Sweeping")
+    await _set_vacuum(hass, "docked")
+    assert manager.get_last_cleaned("Hall", "vacuum") is not None
+    assert len(commands) == 2
+
+
 async def test_combined_run_credits_both_modes(hass: HomeAssistant) -> None:
     async_mock_service(hass, "vacuum", "send_command")
     _entry_, manager = await _setup(hass)
