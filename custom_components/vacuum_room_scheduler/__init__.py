@@ -550,6 +550,9 @@ class VacuumRoomSchedulerManager:
         # Start request in flight (service call awaiting) or accepted but unfinished.
         self._start_in_flight: bool = False
         self._pending_start: PendingStart | None = None
+        # Manual room groups waiting for the current run to end; the robot's
+        # cleaning mode is set per run, so rooms of different modes run apart.
+        self._manual_queue: list[tuple[tuple[str, ...], int]] = []
         self._unsub_pending_timeout: Callable[[], None] | None = None
 
     async def async_start(self) -> None:
@@ -1222,24 +1225,50 @@ class VacuumRoomSchedulerManager:
             ]
             if not names:
                 raise HomeAssistantError("No room to clean")
+        # The robot's cleaning mode applies to the whole run: one run per mode.
+        groups: dict[str, list[str]] = {}
+        for name in names:
+            groups.setdefault(self.get_room_mode(name), []).append(name)
+        repeats = max(1, int(repeats))
+        first, *rest = groups.values()
+        result = await self._async_start_manual_group(tuple(first), repeats)
+        if result == START_BUSY:
+            raise HomeAssistantError("The vacuum is busy")
+        if result != START_OK:
+            raise HomeAssistantError(f"The vacuum did not start ({result})")
+        self._manual_queue = [(tuple(group), repeats) for group in rest]
+
+    async def _async_start_manual_group(
+        self, names: tuple[str, ...], repeats: int
+    ) -> str:
+        """Start one manual run for rooms that share a cleaning mode."""
         first = names[0]
         mode = CLEAN_MODE_MOP if self.get_room_mode(first) == CLEAN_MODE_MOP else CLEAN_MODE_VACUUM
-        result = await self._async_start_room_clean(
+        return await self._async_start_room_clean(
             first,
             mode,
             reason="manual",
             ignore_presence=True,
             ignore_window=True,
-            others=tuple(names[1:]),
-            repeats=max(1, int(repeats)),
+            others=names[1:],
+            repeats=repeats,
         )
-        if result == START_BUSY:
-            raise HomeAssistantError("The vacuum is busy")
+
+    async def _async_start_queued_manual(self) -> None:
+        """Start the next queued manual room group after a run ended."""
+        if not self._manual_queue:
+            return
+        names, repeats = self._manual_queue.pop(0)
+        result = await self._async_start_manual_group(names, repeats)
         if result != START_OK:
-            raise HomeAssistantError(f"The vacuum did not start ({result})")
+            _LOGGER.warning(
+                "Queued manual run for %s did not start (%s)", ", ".join(names), result
+            )
+            self._manual_queue = []
 
     async def async_send_home(self) -> None:
         """Stop the vacuum and send it back to its dock."""
+        self._manual_queue = []
         target = {"entity_id": self.vacuum_entity_id}
         try:
             await self.hass.services.async_call(
@@ -1936,6 +1965,7 @@ class VacuumRoomSchedulerManager:
         )
         pending = self._pending_start
         self._pending_start = None
+        self._manual_queue = []
         self.hass.async_create_task(
             self._async_report_failure(
                 FAILURE_NO_START,
@@ -2222,6 +2252,7 @@ class VacuumRoomSchedulerManager:
         self._cancel_pending_timeout()
 
         if state_value == VACUUM_STATE_ERROR:
+            self._manual_queue = []
             _LOGGER.warning(
                 "Vacuum run ended in an error state; not recording rooms as cleaned"
             )
@@ -2251,16 +2282,15 @@ class VacuumRoomSchedulerManager:
                     # A combined run (e.g. sweeping and mopping) counts for both.
                     credited |= {(room, mode) for mode in run_modes}
 
-        if not credited:
-            return
-
-        now = dt_util.now().isoformat()
-        for room, mode in credited:
-            task_key = _task_key(room, mode)
-            self._last_cleaned[task_key] = now
-            self._last_attempted.pop(task_key, None)
-            self._due_since.pop(task_key, None)
-        await self._async_save_state()
+        if credited:
+            now = dt_util.now().isoformat()
+            for room, mode in credited:
+                task_key = _task_key(room, mode)
+                self._last_cleaned[task_key] = now
+                self._last_attempted.pop(task_key, None)
+                self._due_since.pop(task_key, None)
+            await self._async_save_state()
+        await self._async_start_queued_manual()
 
     def _active_room_modes_from_state(self, state: State) -> set[tuple[str, str]]:
         """Resolve active room/mode pairs from a vacuum state."""
