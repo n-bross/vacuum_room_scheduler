@@ -103,6 +103,7 @@ from .const import (
     ROOM_INTERVAL_MAX_DAYS,
     ROOM_INTERVAL_MIN_DAYS,
     ROOM_MODE_BOTH,
+    ROOM_MODE_MOP,
     ROOM_MODE_OFF,
     ROOM_MODE_OPTIONS,
     REMINDER_MINUTES,
@@ -614,7 +615,7 @@ class VacuumRoomSchedulerManager:
         self._pending_start: PendingStart | None = None
         # Manual room groups waiting for the current run to end; the robot's
         # cleaning mode is set per run, so rooms of different modes run apart.
-        self._manual_queue: list[tuple[tuple[str, ...], int]] = []
+        self._manual_queue: list[tuple[tuple[str, ...], str, int]] = []
         self._unsub_pending_timeout: Callable[[], None] | None = None
 
     async def async_start(self) -> None:
@@ -1435,24 +1436,46 @@ class VacuumRoomSchedulerManager:
             raise HomeAssistantError(f"The vacuum did not start ({result})")
 
     async def _async_start_rooms_now(self, names: list[str], repeats: int = 1) -> str:
-        """Start known rooms now, one run per cleaning mode; return the result."""
-        # The robot's cleaning mode applies to the whole run: one run per mode.
-        groups: dict[str, list[str]] = {}
-        for name in names:
-            groups.setdefault(self.get_room_mode(name), []).append(name)
+        """Start known rooms now with their own cleaning mode; return the result."""
+        return await self._async_start_tasks_now(
+            [
+                (
+                    name,
+                    CLEAN_MODE_MOP
+                    if self.get_room_mode(name) == ROOM_MODE_MOP
+                    else CLEAN_MODE_VACUUM,
+                )
+                for name in names
+            ],
+            repeats,
+        )
+
+    async def _async_start_tasks_now(
+        self, tasks: list[tuple[str, str]], repeats: int = 1
+    ) -> str:
+        """Start (room, mode) tasks now, one run per mode; return the result."""
+        # The robot's cleaning mode applies to the whole run and a run credits
+        # one task mode: one run per room setting and task mode.
+        groups: dict[tuple[str, str], list[str]] = {}
+        for name, mode in tasks:
+            group = groups.setdefault((self.get_room_mode(name), mode), [])
+            if name not in group:
+                group.append(name)
         repeats = max(1, int(repeats))
-        first, *rest = groups.values()
-        result = await self._async_start_manual_group(tuple(first), repeats)
+        ((_, mode), first), *rest = groups.items()
+        result = await self._async_start_manual_group(tuple(first), mode, repeats)
         if result == START_OK:
-            self._manual_queue = [(tuple(group), repeats) for group in rest]
+            self._manual_queue = [
+                (tuple(group), group_mode, repeats)
+                for (_, group_mode), group in rest
+            ]
         return result
 
     async def _async_start_manual_group(
-        self, names: tuple[str, ...], repeats: int
+        self, names: tuple[str, ...], mode: str, repeats: int
     ) -> str:
         """Start one manual run for rooms that share a cleaning mode."""
         first = names[0]
-        mode = CLEAN_MODE_MOP if self.get_room_mode(first) == CLEAN_MODE_MOP else CLEAN_MODE_VACUUM
         return await self._async_start_room_clean(
             first,
             mode,
@@ -1463,12 +1486,21 @@ class VacuumRoomSchedulerManager:
             repeats=repeats,
         )
 
-    async def _async_start_queued_manual(self) -> None:
+    async def _async_start_queued_manual(
+        self, credited: set[tuple[str, str]] | None = None
+    ) -> None:
         """Start the next queued manual room group after a run ended."""
-        if not self._manual_queue:
+        while self._manual_queue:
+            names, mode, repeats = self._manual_queue.pop(0)
+            # A combined run may already have covered the queued mode.
+            names = tuple(
+                name for name in names if (name, mode) not in (credited or set())
+            )
+            if names:
+                break
+        else:
             return
-        names, repeats = self._manual_queue.pop(0)
-        result = await self._async_start_manual_group(names, repeats)
+        result = await self._async_start_manual_group(names, mode, repeats)
         if result != START_OK:
             _LOGGER.warning(
                 "Queued manual run for %s did not start (%s)", ", ".join(names), result
@@ -1945,7 +1977,7 @@ class VacuumRoomSchedulerManager:
             return
 
         rooms = list(dict.fromkeys(name for name, _mode in tasks))
-        result = await self._async_start_rooms_now(rooms)
+        result = await self._async_start_tasks_now(tasks)
         if result == START_OK:
             return
         if result == START_FAILED:
@@ -2420,7 +2452,7 @@ class VacuumRoomSchedulerManager:
             return
 
         if decision == "now":
-            result = await self._async_start_rooms_now(rooms)
+            result = await self._async_start_tasks_now(tasks)
             if result == START_OK:
                 return
             if result == START_FAILED:
@@ -2455,7 +2487,7 @@ class VacuumRoomSchedulerManager:
             await self._async_periodic_check()
             return
         if when <= now:
-            result = await self._async_start_rooms_now(rooms)
+            result = await self._async_start_tasks_now(tasks)
             if result == START_OK:
                 return
             when = now + timedelta(minutes=10)
@@ -2730,7 +2762,7 @@ class VacuumRoomSchedulerManager:
                 self._last_attempted.pop(task_key, None)
                 self._due_since.pop(task_key, None)
             await self._async_save_state()
-        await self._async_start_queued_manual()
+        await self._async_start_queued_manual(credited)
 
     def _active_room_modes_from_state(self, state: State) -> set[tuple[str, str]]:
         """Resolve active room/mode pairs from a vacuum state."""
