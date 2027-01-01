@@ -294,7 +294,7 @@ async def test_phone_question_allow_starts_room(hass: HomeAssistant) -> None:
     assert manager.get_open_asks() == []
 
 
-async def test_phone_question_deny_does_nothing(hass: HomeAssistant) -> None:
+async def test_phone_question_deny_does_nothing(hass: HomeAssistant, freezer) -> None:
     commands = async_mock_service(hass, "vacuum", "send_command")
     notify = async_mock_service(hass, "notify", "mobile_app_phone")
     _entry_, manager = await _setup(hass, notify_service="notify.mobile_app_phone")
@@ -312,17 +312,19 @@ async def test_phone_question_deny_does_nothing(hass: HomeAssistant) -> None:
     assert commands == []
 
     # Declined: not asked again within the cooldown, even after the repeat time.
-    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(hours=2))
+    freezer.tick(timedelta(hours=2))
+    async_fire_time_changed(hass)
     await hass.async_block_till_done()
     assert len(_asks(notify)) == 1
 
 
-async def test_unanswered_question_is_asked_again(hass: HomeAssistant) -> None:
+async def test_unanswered_question_is_asked_again(hass: HomeAssistant, freezer) -> None:
     notify = async_mock_service(hass, "notify", "mobile_app_phone")
     _entry_, manager = await _setup(hass, notify_service="notify.mobile_app_phone")
     first = _asks(notify)[0]
 
-    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=70))
+    freezer.tick(timedelta(minutes=70))
+    async_fire_time_changed(hass)
     await hass.async_block_till_done()
 
     asks = _asks(notify)
@@ -337,8 +339,8 @@ async def test_unanswered_question_is_asked_again(hass: HomeAssistant) -> None:
 
 
 async def test_question_expired_in_storage_is_asked_again(hass: HomeAssistant) -> None:
-    notify = async_mock_service(hass, "notify", "mobile_app_phone")
-    entry, manager = await _setup(hass, notify_service="notify.mobile_app_phone")
+    async_mock_service(hass, "notify", "mobile_app_phone")
+    _entry_, manager = await _setup(hass, notify_service="notify.mobile_app_phone")
     # An open question saved by an older version: one task, no time.
     manager._asks = {"abc": {"tasks": ["Kitchen|vacuum"], "at": None}}
     await manager._async_periodic_check()
@@ -347,7 +349,7 @@ async def test_question_expired_in_storage_is_asked_again(hass: HomeAssistant) -
     assert len(manager.get_open_asks()) == 4
 
 
-async def test_phone_question_later_schedules_one_run(hass: HomeAssistant) -> None:
+async def test_phone_question_later_schedules_one_run(hass: HomeAssistant, freezer) -> None:
     commands = async_mock_service(hass, "vacuum", "send_command")
     notify = async_mock_service(hass, "notify", "mobile_app_phone")
     _entry_, manager = await _setup(hass, notify_service="notify.mobile_app_phone")
@@ -361,7 +363,8 @@ async def test_phone_question_later_schedules_one_run(hass: HomeAssistant) -> No
     assert any("Kitchen" in call.data["message"] for call in notify if "actions" not in call.data.get("data", {}))
 
     # Still someone home at that time: the chosen time wins, all rooms in one run.
-    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=61))
+    freezer.tick(timedelta(minutes=61))
+    async_fire_time_changed(hass)
     await hass.async_block_till_done()
     assert len(commands) == 1
     assert commands[0].data["params"] == {"segments": [16, 17]}
