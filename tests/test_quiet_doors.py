@@ -130,8 +130,17 @@ async def test_closed_door_asks_on_speaker_and_waits(hass: HomeAssistant) -> Non
 
     # Door opened: both rooms in one run.
     hass.states.async_set(DOOR, "on", {"device_class": "door"})
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert commands[-1].data["params"] == {"segments": [16, 17]}
+
+
+async def test_german_speech(hass: HomeAssistant) -> None:
+    tts = async_mock_service(hass, "tts", "google_translate_say")
+    _entry_, manager = await _setup(hass)
+    hass.config.country = "DE"
+    await manager._async_say("say_reminder", rooms="Küche", time=dt_util.now())
+    assert tts[-1].data["language"] == "de"
+    assert tts[-1].data["message"].startswith("Erinnerung: Um ")
 
 
 async def test_closed_door_wait_times_out(hass: HomeAssistant) -> None:
@@ -143,7 +152,7 @@ async def test_closed_door_wait_times_out(hass: HomeAssistant) -> None:
 
     assert await manager._async_start_rooms_now(["Kitchen", "Hall"]) == START_OK
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=121))
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert commands[-1].data["params"] == {"segments": [17]}
 
     # Asked recently: the next start does not ask again, it just skips Kitchen.

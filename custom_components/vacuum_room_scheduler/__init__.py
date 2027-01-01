@@ -181,15 +181,6 @@ START_FAILED = "failed"
 START_BLOCKED_QUIET = "quiet"
 START_BLOCKED_DOOR = "door"
 
-START_FAILURE_SPEECH = {
-    START_BLOCKED_PRESENCE: "because someone is home",
-    START_BLOCKED_WINDOW: "because it is outside the preferred cleaning window",
-    START_BUSY: "because the vacuum is busy",
-    START_FAILED: "because the vacuum did not accept the command",
-    START_BLOCKED_QUIET: "because of the quiet hours",
-    START_BLOCKED_DOOR: "because the door is closed",
-}
-
 VACUUM_STATE_ERROR = "error"
 
 # Values of the status sensor.
@@ -246,8 +237,20 @@ MESSAGES = {
             START_BUSY: "der Saugroboter ist beschäftigt",
             START_BLOCKED_QUIET: "es ist Ruhezeit",
             START_BLOCKED_DOOR: "die Tür ist zu",
+            START_BLOCKED_PRESENCE: "weil jemand zu Hause ist",
+            START_FAILED: "der Saugroboter hat den Befehl nicht angenommen",
         },
         "door_ask": "Der Saugroboter möchte gleich putzen. Bitte öffne die Tür für {rooms}.",
+        "done": {CLEAN_MODE_VACUUM: "gesaugt", CLEAN_MODE_MOP: "gewischt"},
+        "say_not_understood": "Ich habe „{response}“ nicht verstanden. "
+        "Sag „jetzt“, „in 2 Stunden“ oder „in 3 Tagen“.",
+        "say_retry": "Okay, ich versuche es um {time} Uhr nochmal mit {room}.",
+        "say_scheduled": "Okay, {room} ist für {time} Uhr geplant.",
+        "say_prompt": "{room} wurde seit {days} Tagen nicht {done}. "
+        "Sag „jetzt“, „in 2 Stunden“ oder „in 3 Tagen“.",
+        "say_start_failed": "Ich konnte {rooms} nicht starten, {reason}. "
+        "Ich versuche es um {time} Uhr nochmal.",
+        "say_reminder": "Erinnerung: Um {time} Uhr putze ich {rooms}. Bitte räum den Weg frei.",
         "sync_title": "Saugroboter: Räume synchronisiert",
         "sync_map": "Karte des Saugroboters: {rooms}.",
         "sync_added": "Neu hinzugefügt: {rooms}.",
@@ -283,8 +286,20 @@ MESSAGES = {
             START_BUSY: "the vacuum is busy",
             START_BLOCKED_QUIET: "it is quiet time",
             START_BLOCKED_DOOR: "the door is closed",
+            START_BLOCKED_PRESENCE: "someone is home",
+            START_FAILED: "the vacuum did not accept the command",
         },
         "door_ask": "The vacuum wants to clean soon. Please open the door for {rooms}.",
+        "done": {CLEAN_MODE_VACUUM: "vacuumed", CLEAN_MODE_MOP: "mopped"},
+        "say_not_understood": "I could not understand '{response}'. "
+        "Please say 'jetzt', 'in 2 Stunden', or 'in 3 Tagen'.",
+        "say_retry": "Okay, I will retry {room} at {time}.",
+        "say_scheduled": "Okay, I scheduled {room} for {time}.",
+        "say_prompt": "Room {room} has not been {done} for {days} days. "
+        "Say 'jetzt' for now, 'in 2 Stunden', or 'in 3 Tagen'.",
+        "say_start_failed": "I could not start {rooms}: {reason}. I will retry at {time}.",
+        "say_reminder": "Reminder: {rooms} is scheduled for cleaning at {time}. "
+        "Please clear the path.",
         "sync_title": "Vacuum: rooms synchronized",
         "sync_map": "Vacuum map: {rooms}.",
         "sync_added": "Added: {rooms}.",
@@ -759,10 +774,7 @@ class VacuumRoomSchedulerManager:
         decision = _parse_response_text(response)
         if decision is None:
             _LOGGER.warning("Could not parse response '%s'", response)
-            await self._async_speak(
-                f"I could not understand '{response}'. "
-                "Please say 'jetzt', 'in 2 Stunden', or 'in 3 Tagen'."
-            )
+            await self._async_say("say_not_understood", response=response)
             return
 
         if decision == "now":
@@ -780,17 +792,15 @@ class VacuumRoomSchedulerManager:
                 # Keep intent intact by scheduling a near-term retry.
                 retry_at = dt_util.now() + timedelta(minutes=10)
                 await self._async_schedule_room(target_room, target_mode, retry_at)
-                await self._async_speak(
-                    f"Okay, I scheduled {target_room} for {_mode_speech(target_mode)} "
-                    f"retry at {dt_util.as_local(retry_at).strftime('%H:%M')}."
+                await self._async_say(
+                    "say_retry", room=target_room, time=self.get_scheduled(target_room, target_mode)
                 )
             return
 
         schedule_at = dt_util.now() + decision
         await self._async_schedule_room(target_room, target_mode, schedule_at)
-        await self._async_speak(
-            f"Okay, I scheduled {target_room} for {_mode_speech(target_mode)} at "
-            f"{dt_util.as_local(schedule_at).strftime('%Y-%m-%d %H:%M')}."
+        await self._async_say(
+            "say_scheduled", room=target_room, time=self.get_scheduled(target_room, target_mode)
         )
 
     async def _async_load_state(self) -> None:
@@ -1885,10 +1895,9 @@ class VacuumRoomSchedulerManager:
         self._last_prompted[task_key] = now.isoformat()
         await self._async_save_state()
 
-        await self._async_speak(
-            f"Room {room} has not been {_mode_past_participle(mode)} for "
-            f"{overdue_days} days. Say 'jetzt' for now, 'in 2 Stunden', or "
-            "'in 3 Tagen'."
+        texts = MESSAGES[_text_language(self.hass)]
+        await self._async_say(
+            "say_prompt", room=room, days=overdue_days, done=texts["done"].get(mode, mode)
         )
 
     async def _async_schedule_room(self, room: str, mode: str, when: datetime) -> None:
@@ -1957,10 +1966,12 @@ class VacuumRoomSchedulerManager:
         retry_at = dt_util.now() + timedelta(minutes=30)
         for name, task_mode in tasks:
             await self._async_schedule_room(name, task_mode, retry_at)
-        await self._async_speak(
-            f"I could not start {', '.join(rooms)} "
-            f"{START_FAILURE_SPEECH.get(result, 'right now')}. "
-            f"I will retry at {dt_util.as_local(retry_at).strftime('%H:%M')}."
+        texts = MESSAGES[_text_language(self.hass)]
+        await self._async_say(
+            "say_start_failed",
+            rooms=", ".join(rooms),
+            reason=texts["reasons"].get(result, result),
+            time=self.get_scheduled(room, mode),
         )
 
     async def _async_send_reminder(
@@ -1982,11 +1993,7 @@ class VacuumRoomSchedulerManager:
                 if (target := _target_from_task_key(key, self.rooms)) is not None
             )
         ) or [room]
-        await self._async_speak(
-            f"Reminder: {', '.join(rooms)} is scheduled for cleaning at "
-            f"{dt_util.as_local(scheduled_at).strftime('%H:%M')}. "
-            "Please clear the path."
-        )
+        await self._async_say("say_reminder", rooms=", ".join(rooms), time=scheduled_at)
 
     def _start_block_reason(
         self, ignore_presence: bool = False, ignore_window: bool = False
@@ -2055,13 +2062,16 @@ class VacuumRoomSchedulerManager:
             self._door_waiting = True
             for name in closed:
                 self._door_asked[name] = now
-            texts = MESSAGES[_text_language(self.hass)]
-            self.hass.async_create_task(
+            # A background task: it waits on a timer and must not hold up
+            # anything that waits for Home Assistant to be idle.
+            self.entry.async_create_background_task(
+                self.hass,
                 self._async_start_after_doors(
                     room, mode, reason, ignore_presence, ignore_window, others, repeats, closed
-                )
+                ),
+                f"{DOMAIN} wait for doors",
             )
-            await self._async_speak(texts["door_ask"].format(rooms=", ".join(closed)))
+            await self._async_say("door_ask", rooms=", ".join(closed))
             return START_OK
         if closed:
             names = [name for name in names if name not in closed]
@@ -2516,6 +2526,20 @@ class VacuumRoomSchedulerManager:
 
         await self._async_notify_phone({"title": texts["title"], "message": message})
 
+    async def _async_say(self, key: str, **values: Any) -> None:
+        """Speak one of the MESSAGES texts in Home Assistant's language.
+
+        Datetime values are spoken as a local time (with the date if not today).
+        """
+        now = dt_util.as_local(dt_util.now())
+        for name, value in values.items():
+            if isinstance(value, datetime):
+                local = dt_util.as_local(value)
+                values[name] = local.strftime(
+                    "%H:%M" if local.date() == now.date() else "%d.%m. %H:%M"
+                )
+        await self._async_speak(MESSAGES[_text_language(self.hass)][key].format(**values))
+
     async def _async_speak(self, message: str) -> None:
         """Send TTS via configured service and media player."""
         if not _is_valid_service(self.tts_service):
@@ -2536,12 +2560,17 @@ class VacuumRoomSchedulerManager:
                 "media_player_entity_id": self.media_player_entity_id,
                 "message": message,
             }
+            if _text_language(self.hass) == "de":
+                service_data["language"] = "de"
         else:
             # Legacy <platform>_say services take the media player as entity_id.
             service_data = {
                 "entity_id": self.media_player_entity_id,
                 "message": message,
             }
+            if _text_language(self.hass) == "de":
+                # The TTS platform may default to another language.
+                service_data["language"] = "de"
 
         try:
             await self.hass.services.async_call(
@@ -3159,10 +3188,15 @@ def _ask_tag(token: str) -> str:
     return f"{DOMAIN}_ask_{token}"
 
 
+GERMAN_COUNTRIES = {"DE", "AT", "CH", "LI", "LU"}
+
+
 def _text_language(hass: HomeAssistant) -> str:
     """Return the MESSAGES language for Home Assistant's language."""
     language = str(getattr(hass.config, "language", "") or "").casefold()
-    return "de" if language.startswith("de") else "en"
+    country = str(getattr(hass.config, "country", "") or "").upper()
+    # An English interface in a German-speaking country still gets German texts.
+    return "de" if language.startswith("de") or country in GERMAN_COUNTRIES else "en"
 
 
 def _is_valid_service(value: Any) -> bool:
