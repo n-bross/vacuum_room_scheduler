@@ -208,6 +208,12 @@
           "wait": "Wait until nobody is home",
           "clean": "Clean anyway"
         }
+      },
+      "room_door": {
+        "name": "{room} door",
+        "state": {
+          "none": "No door"
+        }
       }
     },
     "button": {
@@ -235,6 +241,12 @@
       },
       "window_end": {
         "name": "Cleaning until"
+      },
+      "quiet_start": {
+        "name": "Quiet hours from"
+      },
+      "quiet_end": {
+        "name": "Quiet hours until"
       }
     }
   },

@@ -17,5 +17,16 @@ def ask_right_away(monkeypatch, request):
         )
 
 
+@pytest.fixture(autouse=True)
+def no_quiet_hours(monkeypatch):
+    """Tests run at any time of day: no quiet hours unless a test sets them."""
+    monkeypatch.setattr(
+        "custom_components.vacuum_room_scheduler.DEFAULT_QUIET_START", "00:00:00"
+    )
+    monkeypatch.setattr(
+        "custom_components.vacuum_room_scheduler.DEFAULT_QUIET_END", "00:00:00"
+    )
+
+
 def pytest_configure(config):
     config.addinivalue_line("markers", "ask_delay: keep the default ask-after delay")

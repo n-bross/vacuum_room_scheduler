@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from pytest_homeassistant_custom_component.common import (
@@ -14,7 +15,7 @@ from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 
-from custom_components.vacuum_room_scheduler import START_OK
+from custom_components.vacuum_room_scheduler import START_OK, _parse_start_time
 from custom_components.vacuum_room_scheduler.config_flow import _validate_base_input
 from custom_components.vacuum_room_scheduler.const import (
     DATA_MANAGERS,
@@ -49,6 +50,13 @@ async def _setup(hass: HomeAssistant, **overrides):
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     return entry, hass.data[DOMAIN][DATA_MANAGERS][entry.entry_id]
+
+
+async def _leave(hass: HomeAssistant, manager) -> None:
+    """Empty the home without the immediate check, for tests that drive starts."""
+    with patch.object(manager, "_async_periodic_check", AsyncMock()):
+        hass.states.async_set(PRESENCE, "off")
+        await hass.async_block_till_done()
 
 
 async def _service(hass: HomeAssistant, domain: str, service: str, entity_id: str, **data):
@@ -135,7 +143,7 @@ async def test_robot_cleaning_mode_follows_room_mode(hass: HomeAssistant) -> Non
         "sweeping_and_mopping",
         {"options": ["sweeping", "mopping", "sweeping_and_mopping"]},
     )
-    hass.states.async_set(PRESENCE, "off")
+    await _leave(hass, manager)
     await manager.async_set_room_mode("Kitchen", "vacuum")
     selects.clear()
 
@@ -184,7 +192,7 @@ async def test_mixed_mode_rooms_run_apart(hass: HomeAssistant) -> None:
 async def test_combined_run_credits_both_modes(hass: HomeAssistant) -> None:
     async_mock_service(hass, "vacuum", "send_command")
     _entry_, manager = await _setup(hass)
-    hass.states.async_set(PRESENCE, "off")
+    await _leave(hass, manager)
     assert await manager._async_start_room_clean("Kitchen", "vacuum", "test") == START_OK
     await _set_vacuum(hass, "cleaning", cleaning_mode="Sweeping and mopping")
     await _set_vacuum(hass, "docked")
@@ -261,49 +269,148 @@ def _asks(notify):
     return [call for call in notify if "actions" in call.data.get("data", {})]
 
 
+def _action(ask, prefix: str) -> str:
+    return next(
+        item["action"] for item in ask.data["data"]["actions"] if item["action"].startswith(prefix)
+    )
+
+
 async def test_phone_question_allow_starts_room(hass: HomeAssistant) -> None:
     commands = async_mock_service(hass, "vacuum", "send_command")
     notify = async_mock_service(hass, "notify", "mobile_app_phone")
     tts = async_mock_service(hass, "tts", "google_translate_say")
     _entry_, manager = await _setup(hass, notify_service="notify.mobile_app_phone")
 
-    # Someone is home and every room is due: one question per room/mode, no TTS.
+    # Someone is home and every room is due: one question for all of them, no TTS.
     asks = _asks(notify)
-    assert len(asks) == 4
+    assert len(asks) == 1
+    assert "Kitchen" in asks[0].data["message"] and "Hall" in asks[0].data["message"]
+    assert len(manager.get_open_asks()) == 4
     assert tts == []
     assert commands == []
     assert hass.states.get(STATUS).state == "waiting_answer"
 
-    # Asking again before the cooldown does not repeat the questions.
+    # Asking again before it expires does not repeat the question.
     await manager._async_periodic_check()
-    assert len(_asks(notify)) == 4
+    assert len(_asks(notify)) == 1
 
-    kitchen = next(call for call in asks if "Kitchen" in call.data["message"])
-    allow = kitchen.data["data"]["actions"][0]["action"]
-    hass.bus.async_fire("mobile_app_notification_action", {"action": allow})
+    hass.bus.async_fire("mobile_app_notification_action", {"action": _action(asks[0], "VRS_ALLOW_")})
     await hass.async_block_till_done()
 
     assert len(commands) == 1
-    assert commands[0].data["params"] == {"segments": [16]}
-    assert ("Kitchen", "vacuum") not in manager.get_open_asks()
+    assert commands[0].data["params"] == {"segments": [16, 17]}
+    assert manager.get_open_asks() == []
 
 
-async def test_phone_question_deny_does_nothing(hass: HomeAssistant) -> None:
+async def test_phone_question_deny_does_nothing(hass: HomeAssistant, freezer) -> None:
     commands = async_mock_service(hass, "vacuum", "send_command")
     notify = async_mock_service(hass, "notify", "mobile_app_phone")
     _entry_, manager = await _setup(hass, notify_service="notify.mobile_app_phone")
 
-    deny = _asks(notify)[0].data["data"]["actions"][1]["action"]
+    deny = _action(_asks(notify)[0], "VRS_DENY_")
     hass.bus.async_fire("mobile_app_notification_action", {"action": deny})
     await hass.async_block_till_done()
     assert commands == []
-    assert len(manager.get_open_asks()) == 3
+    assert manager.get_open_asks() == []
 
     # Unknown or foreign actions are ignored.
     hass.bus.async_fire("mobile_app_notification_action", {"action": deny})
     hass.bus.async_fire("mobile_app_notification_action", {"action": "OTHER"})
     await hass.async_block_till_done()
     assert commands == []
+
+    # Declined: not asked again within the cooldown, even after the repeat time.
+    freezer.tick(timedelta(hours=2))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert len(_asks(notify)) == 1
+
+
+async def test_unanswered_question_is_asked_again(hass: HomeAssistant, freezer) -> None:
+    notify = async_mock_service(hass, "notify", "mobile_app_phone")
+    _entry_, manager = await _setup(hass, notify_service="notify.mobile_app_phone")
+    first = _asks(notify)[0]
+
+    freezer.tick(timedelta(minutes=70))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+
+    asks = _asks(notify)
+    assert len(asks) == 2
+    clears = [call for call in notify if call.data["message"] == "clear_notification"]
+    assert clears[0].data["data"]["tag"] == first.data["data"]["tag"]
+    assert len(manager.get_open_asks()) == 4
+    # The old question's buttons no longer do anything.
+    hass.bus.async_fire("mobile_app_notification_action", {"action": _action(first, "VRS_ALLOW_")})
+    await hass.async_block_till_done()
+    assert len(manager.get_open_asks()) == 4
+
+
+async def test_question_expired_in_storage_is_asked_again(hass: HomeAssistant) -> None:
+    async_mock_service(hass, "notify", "mobile_app_phone")
+    _entry_, manager = await _setup(hass, notify_service="notify.mobile_app_phone")
+    # An open question saved by an older version: one task, no time.
+    manager._asks = {"abc": {"tasks": ["Kitchen::vacuum"], "at": None}}
+    manager._last_prompted.clear()
+    await manager._async_periodic_check()
+    await hass.async_block_till_done()
+    assert "abc" not in manager._asks
+    assert len(manager.get_open_asks()) == 4
+
+
+async def test_phone_question_later_schedules_one_run(hass: HomeAssistant, freezer) -> None:
+    commands = async_mock_service(hass, "vacuum", "send_command")
+    notify = async_mock_service(hass, "notify", "mobile_app_phone")
+    _entry_, manager = await _setup(hass, notify_service="notify.mobile_app_phone")
+
+    later = _action(_asks(notify)[0], "VRS_LATER_1_")
+    hass.bus.async_fire("mobile_app_notification_action", {"action": later})
+    await hass.async_block_till_done()
+    assert commands == []
+    assert manager.get_open_asks() == []
+    assert manager.get_scheduled("Kitchen", "mop") is not None
+    assert any("Kitchen" in call.data["message"] for call in notify if "actions" not in call.data.get("data", {}))
+
+    # Still someone home at that time: the chosen time wins, all rooms in one run.
+    freezer.tick(timedelta(minutes=61))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert len(commands) == 1
+    assert commands[0].data["params"] == {"segments": [16, 17]}
+    assert manager.get_scheduled("Hall", "vacuum") is None
+
+
+async def test_phone_question_typed_time(hass: HomeAssistant) -> None:
+    notify = async_mock_service(hass, "notify", "mobile_app_phone")
+    _entry_, manager = await _setup(hass, notify_service="notify.mobile_app_phone")
+    action = _action(_asks(notify)[0], "VRS_TIME_")
+
+    hass.bus.async_fire(
+        "mobile_app_notification_action", {"action": action, "reply_text": "Quatsch"}
+    )
+    await hass.async_block_till_done()
+    # Unreadable: a fresh question right away.
+    assert len(_asks(notify)) == 2
+
+    action = _action(_asks(notify)[1], "VRS_TIME_")
+    hass.bus.async_fire(
+        "mobile_app_notification_action", {"action": action, "reply_text": "um 16:30"}
+    )
+    await hass.async_block_till_done()
+    when = dt_util.as_local(manager.get_scheduled("Kitchen", "vacuum"))
+    assert (when.hour, when.minute) == (16, 30)
+    assert when > dt_util.now()
+
+
+def test_parse_start_time() -> None:
+    now = dt_util.as_local(dt_util.now()).replace(hour=15, minute=0, second=0, microsecond=0)
+    assert _parse_start_time("16:30", now) == now.replace(hour=16, minute=30)
+    assert _parse_start_time("16 Uhr", now) == now.replace(hour=16)
+    assert _parse_start_time("9.15", now) == now.replace(hour=9, minute=15) + timedelta(days=1)
+    assert _parse_start_time("in 2 Stunden", now) == now + timedelta(hours=2)
+    assert _parse_start_time("jetzt", now) == now
+    assert _parse_start_time("25:00", now) is None
+    assert _parse_start_time("irgendwann", now) is None
 
 
 async def test_leaving_home_cleans_and_withdraws_question(hass: HomeAssistant) -> None:
@@ -312,14 +419,14 @@ async def test_leaving_home_cleans_and_withdraws_question(hass: HomeAssistant) -
     _entry_, manager = await _setup(hass, notify_service="notify.mobile_app_phone")
     assert len(manager.get_open_asks()) == 4
 
+    # No waiting for the next periodic check: leaving starts right away.
     hass.states.async_set(PRESENCE, "off")
-    await manager._async_periodic_check()
     await hass.async_block_till_done()
 
     assert len(commands) == 1
     clears = [call for call in notify if call.data["message"] == "clear_notification"]
     assert len(clears) == 1
-    assert len(manager.get_open_asks()) == 3
+    assert manager.get_open_asks() == []
 
 
 async def test_controls_survive_reload(hass: HomeAssistant) -> None:
@@ -345,7 +452,7 @@ async def test_failed_start_notifies_once(hass: HomeAssistant) -> None:
     notify = async_mock_service(hass, "notify", "mobile_app_phone")
     _entry_, manager = await _setup(hass, notify_service="notify.mobile_app_phone")
 
-    hass.states.async_set(PRESENCE, "off")
+    await _leave(hass, manager)
     await manager._async_periodic_check()
     await hass.async_block_till_done()
 
@@ -366,7 +473,7 @@ async def test_start_that_never_happens_notifies(hass: HomeAssistant) -> None:
     notify = async_mock_service(hass, "notify", "mobile_app_phone")
     _entry_, manager = await _setup(hass, notify_service="notify.mobile_app_phone")
 
-    hass.states.async_set(PRESENCE, "off")
+    await _leave(hass, manager)
     assert await manager._async_start_room_clean("Kitchen", "vacuum", "test") == START_OK
     async_fire_time_changed(
         hass, dt_util.utcnow() + timedelta(minutes=START_CONFIRM_TIMEOUT_MINUTES + 1)
@@ -378,7 +485,7 @@ async def test_start_that_never_happens_notifies(hass: HomeAssistant) -> None:
 async def test_run_error_notifies(hass: HomeAssistant) -> None:
     async_mock_service(hass, "vacuum", "send_command")
     _entry_, manager = await _setup(hass)
-    hass.states.async_set(PRESENCE, "off")
+    await _leave(hass, manager)
 
     assert await manager._async_start_room_clean("Kitchen", "vacuum", "test") == START_OK
     await _set_vacuum(hass, "cleaning", current_segment=16)
@@ -435,7 +542,7 @@ async def test_rooms_missing_on_map_are_skipped(hass: HomeAssistant) -> None:
     await _service(hass, "button", "press", "button.vacuum_room_scheduler_synchronize_rooms")
     assert "rooms" not in entry.options
 
-    hass.states.async_set(PRESENCE, "off")
+    await _leave(hass, manager)
     await manager.async_set_room_mode("Kitchen", "off")
     await manager._async_periodic_check()
     assert commands == []
@@ -597,14 +704,15 @@ async def test_phone_asks_only_after_days_of_someone_home(hass: HomeAssistant) -
     _mark_cleaned(manager, "Kitchen", "vacuum", 3.5)
     _mark_cleaned(manager, "Kitchen", "mop", 3.5)
     await manager._async_periodic_check()
-    assert len(_asks(notify)) == 2
+    assert len(_asks(notify)) == 1
+    assert "Kitchen" in _asks(notify)[0].data["message"]
     assert commands == []
 
     # Never-cleaned rooms count from when they were first seen due.
     manager._last_cleaned.pop("Hall::vacuum")
     await manager._async_periodic_check()
     assert "Hall::vacuum" in manager._due_since
-    assert len(_asks(notify)) == 2
+    assert len(_asks(notify)) == 1
 
 
 @pytest.mark.ask_delay

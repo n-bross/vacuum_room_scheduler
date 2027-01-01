@@ -109,7 +109,7 @@ startet {{ zeit(p.at) }}
 {%- elif p.action == 'ask' -%}
 fragt {{ zeit(p.at) }} auf dem Handy nach, weil schon länger immer jemand da war
 {%- elif p.action == 'answer' -%}
-wartet auf deine Antwort auf dem Handy
+wartet auf deine Antwort auf dem Handy{% if p.at %}, fragt sonst {{ zeit(p.at) }} nochmal{% endif %}
 {%- elif p.action == 'wait_home' and p.ask_at -%}
 fällig, reinigt sobald niemand da ist. Ist {{ zeit(p.ask_at) }} immer noch jemand da, fragt er auf dem Handy nach
 {%- elif p.action == 'wait_home' -%}
@@ -288,6 +288,14 @@ def main() -> None:
                         {"entity": f"time.{P}_cleaning_until", "name": "Spätestens bis"},
                     ],
                 },
+                {"type": "heading", "heading": "Ruhezeit (nichts, auch kein Absaugen)", "heading_style": "subtitle"},
+                {
+                    "type": "entities",
+                    "entities": [
+                        {"entity": f"time.{P}_quiet_hours_from", "name": "Ab"},
+                        {"entity": f"time.{P}_quiet_hours_until", "name": "Bis"},
+                    ],
+                },
                 {"type": "heading", "heading": "Ruhetage", "heading_style": "subtitle"},
                 {
                     "type": "entities",
@@ -307,6 +315,7 @@ def main() -> None:
                 "type": "grid",
                 "cards": [
                     {"type": "heading", "heading": name, "icon": room_icon(name)},
+                    control(f"select.{P}_{slug}_door", "Tür dorthin"),
                     tile(own, "Eigene Einstellungen", tap_action={"action": "toggle"},
                          grid_options={"columns": 12}),
                     *({**card, "visibility": shown} for card in settings(slug)),

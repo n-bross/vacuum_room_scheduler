@@ -17,6 +17,7 @@ from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.const import (
     EVENT_STATE_CHANGED,
     STATE_HOME,
+    STATE_OFF,
     STATE_ON,
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
@@ -35,6 +36,8 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import (
     async_call_later,
     async_track_point_in_time,
+    async_track_state_change_event,
+    async_track_time_change,
     async_track_time_interval,
 )
 from homeassistant.helpers.start import async_at_started
@@ -46,6 +49,15 @@ import voluptuous as vol
 from .const import (
     ACTION_ALLOW_PREFIX,
     ACTION_DENY_PREFIX,
+    ACTION_LATER_PREFIX,
+    ACTION_TIME_PREFIX,
+    ASK_LATER_HOURS,
+    ASK_REPEAT_HOURS,
+    DEFAULT_QUIET_END,
+    DEFAULT_QUIET_START,
+    DOOR_ASK_COOLDOWN_HOURS,
+    DOOR_DEVICE_CLASSES,
+    DOOR_WAIT_SECONDS,
     ATTR_ENTRY_ID,
     ATTR_MODE,
     ATTR_RESPONSE,
@@ -121,6 +133,7 @@ NOW_WORDS = {"jetzt", "now", "sofort", "immediately"}
 HOURS_RE = re.compile(r"\bin\s*(\d+)\s*(stunden?|hours?|h)\b", re.IGNORECASE)
 DAYS_RE = re.compile(r"\bin\s*(\d+)\s*(tagen?|tage?|days?|d)\b", re.IGNORECASE)
 TOKEN_RE = re.compile(r"\w+")
+CLOCK_RE = re.compile(r"^\D*?(\d{1,2})(?:[:.](\d{2}))?\s*(?:uhr|h)?\s*$", re.IGNORECASE)
 
 EVENT_RESPONSE_SCHEMA = vol.Schema(
     {
@@ -164,13 +177,8 @@ DREAME_DOMAIN = "dreame_vacuum"
 DREAME_CLEAN_SEGMENT = "vacuum_clean_segment"
 START_BUSY = "busy"
 START_FAILED = "failed"
-
-START_FAILURE_SPEECH = {
-    START_BLOCKED_PRESENCE: "because someone is home",
-    START_BLOCKED_WINDOW: "because it is outside the preferred cleaning window",
-    START_BUSY: "because the vacuum is busy",
-    START_FAILED: "because the vacuum did not accept the command",
-}
+START_BLOCKED_QUIET = "quiet"
+START_BLOCKED_DOOR = "door"
 
 VACUUM_STATE_ERROR = "error"
 
@@ -213,14 +221,35 @@ MESSAGES = {
         FAILURE_WRONG_MODE: "{room}: {mode} war angefordert, der Saugroboter hat "
         "aber {actual} gemacht. Nicht als erledigt gezählt.",
         "ask_title": "Saugroboter",
-        "ask_message": "{room} ist fällig ({mode}). Darf ich jetzt loslegen?",
+        "ask_message": "Fällig: {rooms}. Darf ich jetzt loslegen?",
         "ask_allow": "Ja, jetzt",
+        "ask_later": "In {hours} Std.",
+        "ask_time": "Andere Uhrzeit …",
+        "ask_time_button": "Planen",
+        "ask_time_placeholder": "z. B. 16:30",
         "ask_deny": "Nein",
-        "ask_blocked": "Ich kann {room} ({mode}) gerade nicht starten: {reason}.",
+        "ask_scheduled": "Okay, ich starte {rooms} um {time} Uhr.",
+        "ask_bad_time": "„{text}“ verstehe ich nicht als Uhrzeit. Ich frage gleich nochmal.",
+        "ask_blocked": "Ich kann {room} gerade nicht starten: {reason}.",
         "reasons": {
             START_BLOCKED_WINDOW: "außerhalb des Zeitfensters",
             START_BUSY: "der Saugroboter ist beschäftigt",
+            START_BLOCKED_QUIET: "es ist Ruhezeit",
+            START_BLOCKED_DOOR: "die Tür ist zu",
+            START_BLOCKED_PRESENCE: "weil jemand zu Hause ist",
+            START_FAILED: "der Saugroboter hat den Befehl nicht angenommen",
         },
+        "door_ask": "Der Saugroboter möchte gleich putzen. Bitte öffne die Tür für {rooms}.",
+        "done": {CLEAN_MODE_VACUUM: "gesaugt", CLEAN_MODE_MOP: "gewischt"},
+        "say_not_understood": "Ich habe „{response}“ nicht verstanden. "
+        "Sag „jetzt“, „in 2 Stunden“ oder „in 3 Tagen“.",
+        "say_retry": "Okay, ich versuche es um {time} Uhr nochmal mit {room}.",
+        "say_scheduled": "Okay, {room} ist für {time} Uhr geplant.",
+        "say_prompt": "{room} wurde seit {days} Tagen nicht {done}. "
+        "Sag „jetzt“, „in 2 Stunden“ oder „in 3 Tagen“.",
+        "say_start_failed": "Ich konnte {rooms} nicht starten, {reason}. "
+        "Ich versuche es um {time} Uhr nochmal.",
+        "say_reminder": "Erinnerung: Um {time} Uhr putze ich {rooms}. Bitte räum den Weg frei.",
         "sync_title": "Saugroboter: Räume synchronisiert",
         "sync_map": "Karte des Saugroboters: {rooms}.",
         "sync_added": "Neu hinzugefügt: {rooms}.",
@@ -241,14 +270,35 @@ MESSAGES = {
         FAILURE_WRONG_MODE: "{room}: {mode} was requested, but the vacuum did "
         "{actual}. Not counted as done.",
         "ask_title": "Vacuum",
-        "ask_message": "{room} is due ({mode}). May I start now?",
+        "ask_message": "Due: {rooms}. May I start now?",
         "ask_allow": "Yes, now",
+        "ask_later": "In {hours} h",
+        "ask_time": "Other time …",
+        "ask_time_button": "Schedule",
+        "ask_time_placeholder": "e.g. 16:30",
         "ask_deny": "No",
-        "ask_blocked": "I cannot start {room} ({mode}) right now: {reason}.",
+        "ask_scheduled": "Okay, I will start {rooms} at {time}.",
+        "ask_bad_time": "I cannot read \"{text}\" as a time. I will ask again.",
+        "ask_blocked": "I cannot start {room} right now: {reason}.",
         "reasons": {
             START_BLOCKED_WINDOW: "outside the cleaning time window",
             START_BUSY: "the vacuum is busy",
+            START_BLOCKED_QUIET: "it is quiet time",
+            START_BLOCKED_DOOR: "the door is closed",
+            START_BLOCKED_PRESENCE: "someone is home",
+            START_FAILED: "the vacuum did not accept the command",
         },
+        "door_ask": "The vacuum wants to clean soon. Please open the door for {rooms}.",
+        "done": {CLEAN_MODE_VACUUM: "vacuumed", CLEAN_MODE_MOP: "mopped"},
+        "say_not_understood": "I could not understand '{response}'. "
+        "Please say 'jetzt', 'in 2 Stunden', or 'in 3 Tagen'.",
+        "say_retry": "Okay, I will retry {room} at {time}.",
+        "say_scheduled": "Okay, I scheduled {room} for {time}.",
+        "say_prompt": "Room {room} has not been {done} for {days} days. "
+        "Say 'jetzt' for now, 'in 2 Stunden', or 'in 3 Tagen'.",
+        "say_start_failed": "I could not start {rooms}: {reason}. I will retry at {time}.",
+        "say_reminder": "Reminder: {rooms} is scheduled for cleaning at {time}. "
+        "Please clear the path.",
         "sync_title": "Vacuum: rooms synchronized",
         "sync_map": "Vacuum map: {rooms}.",
         "sync_added": "Added: {rooms}.",
@@ -488,6 +538,8 @@ class VacuumRoomSchedulerManager:
         self.window_end: time = _parse_time(
             self.config.get(CONF_WINDOW_END), DEFAULT_WINDOW_END
         )
+        self.quiet_start: time = _parse_time(None, DEFAULT_QUIET_START)
+        self.quiet_end: time = _parse_time(None, DEFAULT_QUIET_END)
 
         self._configured_rooms: dict[str, int] = _normalize_rooms(
             self.config.get(CONF_ROOMS, [])
@@ -528,8 +580,18 @@ class VacuumRoomSchedulerManager:
         self._due_since: dict[str, str] = {}
         # room -> one of WHEN_HOME_OPTIONS (absent means WHEN_HOME_ASK).
         self._room_when_home: dict[str, str] = {}
-        # Open phone questions: token -> task key.
-        self._asks: dict[str, str] = {}
+        # room -> door sensor; a closed door makes the room unreachable.
+        self._room_doors: dict[str, str] = {}
+        # room -> when the speaker last asked to open its door.
+        self._door_asked: dict[str, datetime] = {}
+        # A start waits for doors to open (reserves the vacuum meanwhile).
+        self._door_waiting: bool = False
+        self._door_unsubs: list[Callable[[], None]] = []
+        # Rooms of a run cut short by the quiet hours that must not count.
+        self._aborted_rooms: set[str] | None = None
+        self._unsub_quiet: Callable[[], None] | None = None
+        # Open phone questions: token -> {"tasks": [task keys], "at": asked iso}.
+        self._asks: dict[str, dict[str, Any]] = {}
         # room -> interval in days (absent: global interval from the options).
         self._room_interval_days: dict[str, int] = {}
         # room -> one of ROOM_MODE_OPTIONS (absent means ROOM_MODE_BOTH).
@@ -605,8 +667,11 @@ class VacuumRoomSchedulerManager:
 
         await self._async_save_state()
 
+        self._track_quiet_start()
+
         @callback
         def _async_first_check(_hass: HomeAssistant) -> None:
+            self.hass.async_create_task(self._async_sync_robot_dnd())
             self.hass.async_create_task(self._async_periodic_check())
 
         # Wait for Home Assistant to finish starting: notify services such as
@@ -675,6 +740,10 @@ class VacuumRoomSchedulerManager:
                 unsub()
         self._scheduled_unsubs.clear()
         self._cancel_pending_timeout()
+        if self._unsub_quiet is not None:
+            self._unsub_quiet()
+            self._unsub_quiet = None
+        self._cancel_door_wait()
 
         await self._async_save_state()
 
@@ -706,10 +775,7 @@ class VacuumRoomSchedulerManager:
         decision = _parse_response_text(response)
         if decision is None:
             _LOGGER.warning("Could not parse response '%s'", response)
-            await self._async_speak(
-                f"I could not understand '{response}'. "
-                "Please say 'jetzt', 'in 2 Stunden', or 'in 3 Tagen'."
-            )
+            await self._async_say("say_not_understood", response=response)
             return
 
         if decision == "now":
@@ -727,17 +793,15 @@ class VacuumRoomSchedulerManager:
                 # Keep intent intact by scheduling a near-term retry.
                 retry_at = dt_util.now() + timedelta(minutes=10)
                 await self._async_schedule_room(target_room, target_mode, retry_at)
-                await self._async_speak(
-                    f"Okay, I scheduled {target_room} for {_mode_speech(target_mode)} "
-                    f"retry at {dt_util.as_local(retry_at).strftime('%H:%M')}."
+                await self._async_say(
+                    "say_retry", room=target_room, time=self.get_scheduled(target_room, target_mode)
                 )
             return
 
         schedule_at = dt_util.now() + decision
         await self._async_schedule_room(target_room, target_mode, schedule_at)
-        await self._async_speak(
-            f"Okay, I scheduled {target_room} for {_mode_speech(target_mode)} at "
-            f"{dt_util.as_local(schedule_at).strftime('%Y-%m-%d %H:%M')}."
+        await self._async_say(
+            "say_scheduled", room=target_room, time=self.get_scheduled(target_room, target_mode)
         )
 
     async def _async_load_state(self) -> None:
@@ -819,14 +883,29 @@ class VacuumRoomSchedulerManager:
             self._load_defaults(data["defaults"], data.get("room_custom", []))
         else:
             self._migrate_to_defaults()
+        raw_doors = data.get("room_doors", {})
+        if isinstance(raw_doors, dict):
+            self._room_doors = {
+                str(room): str(door) for room, door in raw_doors.items() if door
+            }
+        raw_quiet_hours = data.get("quiet_hours")
+        if isinstance(raw_quiet_hours, list) and len(raw_quiet_hours) == 2:
+            self.quiet_start = _parse_time(raw_quiet_hours[0], DEFAULT_QUIET_START)
+            self.quiet_end = _parse_time(raw_quiet_hours[1], DEFAULT_QUIET_END)
         raw_asks = data.get("asks", {})
         if isinstance(raw_asks, dict):
-            self._asks = {
-                token: task_key
-                for token, task_key in raw_asks.items()
-                if isinstance(token, str)
-                and _target_from_task_key(task_key, self.rooms) is not None
-            }
+            for token, ask in raw_asks.items():
+                # Older versions stored one task key per question and no time:
+                # such a question counts as expired and is asked again.
+                if not isinstance(ask, dict):
+                    ask = {"tasks": [ask], "at": None}
+                tasks = [
+                    key
+                    for key in ask.get("tasks") or []
+                    if _target_from_task_key(key, self.rooms) is not None
+                ]
+                if isinstance(token, str) and tasks:
+                    self._asks[token] = {"tasks": tasks, "at": ask.get("at")}
         last_failure = data.get("last_failure")
         if isinstance(last_failure, dict):
             self._last_failure = {
@@ -861,6 +940,8 @@ class VacuumRoomSchedulerManager:
                 "due_since": self._due_since,
                 "room_when_home": self._room_when_home,
                 "asks": self._asks,
+                "room_doors": self._room_doors,
+                "quiet_hours": [self.quiet_start.isoformat(), self.quiet_end.isoformat()],
                 "last_failure": self._last_failure,
             }
         )
@@ -957,6 +1038,128 @@ class VacuumRoomSchedulerManager:
                 option: value.replace(second=0, microsecond=0).isoformat(),
             },
         )
+
+    async def async_set_quiet_hours(self, key: str, value: time) -> None:
+        """Change when the quiet hours begin or end (key: start or end)."""
+        value = value.replace(second=0, microsecond=0)
+        if key == "start":
+            self.quiet_start = value
+        else:
+            self.quiet_end = value
+        self._track_quiet_start()
+        await self._async_save_state()
+        await self._async_sync_robot_dnd()
+
+    def _is_quiet_time(self, when: datetime) -> bool:
+        """Return True during the quiet hours (nothing may run)."""
+        now_time = dt_util.as_local(when).time().replace(second=0, microsecond=0)
+        start, end = self.quiet_start, self.quiet_end
+        if start == end:
+            return False
+        if start < end:
+            return start <= now_time < end
+        return now_time >= start or now_time < end
+
+    def _after_quiet(self, when: datetime) -> datetime:
+        """Return when, or the end of the quiet hours it falls into."""
+        if not self._is_quiet_time(when):
+            return when
+        local = dt_util.as_local(when)
+        end = local.replace(
+            hour=self.quiet_end.hour, minute=self.quiet_end.minute, second=0, microsecond=0
+        )
+        return end if end > local else end + timedelta(days=1)
+
+    def _track_quiet_start(self) -> None:
+        """(Re)arrange the callback at the start of the quiet hours."""
+        if self._unsub_quiet is not None:
+            self._unsub_quiet()
+        self._unsub_quiet = async_track_time_change(
+            self.hass,
+            self._async_quiet_started,
+            hour=self.quiet_start.hour,
+            minute=self.quiet_start.minute,
+            second=0,
+        )
+
+    @callback
+    def _async_quiet_started(self, _now: datetime) -> None:
+        """Send a run that is still going home when the quiet hours begin."""
+        self._manual_queue = []
+        state = self.hass.states.get(self.vacuum_entity_id)
+        if not _is_vacuum_active_state(state) or str(state.state).casefold() in {
+            "returning",
+            "docked",
+            "drying",
+            "washing",
+        }:
+            return
+        # The room it is in now was not finished: it does not count as done.
+        self._aborted_rooms = {room for room, _mode in self._active_room_modes_from_state(state)}
+        _LOGGER.info("Quiet hours begin: sending the vacuum home")
+        self.hass.async_create_task(self.async_send_home())
+
+    async def _async_sync_robot_dnd(self) -> None:
+        """Set the robot's own do-not-disturb (if it has one) to the quiet hours.
+
+        On Dreame robots this keeps the base from emptying the dust bin at
+        night; drying the mop goes on.
+        """
+        object_id = self.vacuum_entity_id.split(".", 1)[1]
+        switch_id = f"switch.{object_id}_dnd"
+        switch = self.hass.states.get(switch_id)
+        if switch is None:
+            return
+        try:
+            if switch.state != STATE_ON:
+                await self.hass.services.async_call(
+                    "switch", "turn_on", {"entity_id": switch_id}, blocking=True
+                )
+            for key, value in (("start", self.quiet_start), ("end", self.quiet_end)):
+                time_id = f"time.{object_id}_dnd_{key}"
+                state = self.hass.states.get(time_id)
+                if state is None or state.state == value.isoformat():
+                    continue
+                await self.hass.services.async_call(
+                    "time", "set_value", {"entity_id": time_id, "time": value.isoformat()},
+                    blocking=True,
+                )
+        except (HomeAssistantError, vol.Invalid) as err:
+            _LOGGER.warning("Could not set the robot's do-not-disturb: %s", err)
+
+    def get_door_sensors(self) -> dict[str, str]:
+        """Return door sensors: entity id -> name."""
+        return {
+            state.entity_id: str(state.attributes.get("friendly_name") or state.entity_id)
+            for state in self.hass.states.async_all("binary_sensor")
+            if state.attributes.get("device_class") in DOOR_DEVICE_CLASSES
+        }
+
+    def get_room_door(self, room: str) -> str | None:
+        """Return the door sensor of a room, if any."""
+        return self._room_doors.get(room)
+
+    async def async_set_room_door(self, room: str, door: str | None) -> None:
+        """Set (or clear) the door a room is reached through."""
+        if door:
+            self._room_doors[room] = door
+        else:
+            self._room_doors.pop(room, None)
+        await self._async_save_state()
+
+    def _door_closed(self, room: str) -> bool:
+        """Return True if the room's door is known to be closed."""
+        door = self._room_doors.get(room)
+        state = self.hass.states.get(door) if door else None
+        return state is not None and state.state == STATE_OFF
+
+    def _cancel_door_wait(self) -> None:
+        """Stop waiting for doors."""
+        for unsub in self._door_unsubs:
+            unsub()
+        self._door_unsubs = []
+        self._door_waiting = False
+        self._notify_state_listeners()
 
     async def async_set_quiet_day(self, day: int, quiet: bool) -> None:
         """Allow or forbid automatic cleaning on a weekday (0 = Monday)."""
@@ -1225,6 +1428,14 @@ class VacuumRoomSchedulerManager:
             ]
             if not names:
                 raise HomeAssistantError("No room to clean")
+        result = await self._async_start_rooms_now(names, repeats)
+        if result == START_BUSY:
+            raise HomeAssistantError("The vacuum is busy")
+        if result != START_OK:
+            raise HomeAssistantError(f"The vacuum did not start ({result})")
+
+    async def _async_start_rooms_now(self, names: list[str], repeats: int = 1) -> str:
+        """Start known rooms now, one run per cleaning mode; return the result."""
         # The robot's cleaning mode applies to the whole run: one run per mode.
         groups: dict[str, list[str]] = {}
         for name in names:
@@ -1232,11 +1443,9 @@ class VacuumRoomSchedulerManager:
         repeats = max(1, int(repeats))
         first, *rest = groups.values()
         result = await self._async_start_manual_group(tuple(first), repeats)
-        if result == START_BUSY:
-            raise HomeAssistantError("The vacuum is busy")
-        if result != START_OK:
-            raise HomeAssistantError(f"The vacuum did not start ({result})")
-        self._manual_queue = [(tuple(group), repeats) for group in rest]
+        if result == START_OK:
+            self._manual_queue = [(tuple(group), repeats) for group in rest]
+        return result
 
     async def _async_start_manual_group(
         self, names: tuple[str, ...], repeats: int
@@ -1372,7 +1581,8 @@ class VacuumRoomSchedulerManager:
         """Return room/mode tasks with an unanswered phone question."""
         return [
             target
-            for task_key in self._asks.values()
+            for ask in self._asks.values()
+            for task_key in ask["tasks"]
             if (target := _target_from_task_key(task_key, self.rooms)) is not None
         ]
 
@@ -1409,7 +1619,11 @@ class VacuumRoomSchedulerManager:
         missing = set(self.get_rooms_missing_on_map())
         someone_home = self._is_someone_home()
         window = self._next_window_start(now)
-        open_asks = {task_key for task_key in self._asks.values()}
+        open_asks = {
+            task_key: self._ask_expires(ask)
+            for ask in self._asks.values()
+            for task_key in ask["tasks"]
+        }
         cooldown = timedelta(hours=self.prompt_cooldown_hours)
         plan: list[dict[str, Any]] = []
         for room in self.rooms:
@@ -1466,8 +1680,14 @@ class VacuumRoomSchedulerManager:
                     self._ask_time(room, mode, now, self._effective_interval_days(room, mode) or 1)
                     for mode in due_modes
                 )
-                if any(_task_key(room, mode) in open_asks for mode in due_modes):
-                    entry.update(action="answer", at=None)
+                asked = [
+                    open_asks[key]
+                    for key in (_task_key(room, mode) for mode in due_modes)
+                    if key in open_asks
+                ]
+                if asked:
+                    # at: when the question is asked again if still unanswered.
+                    entry.update(action="answer", at=min(asked))
                 elif when_home != WHEN_HOME_ASK or self.vacation_mode:
                     entry.update(action="wait_home", at=None)
                 elif ask_at <= now:
@@ -1561,9 +1781,12 @@ class VacuumRoomSchedulerManager:
         someone_home = self._is_someone_home()
         # Segments that vanished from the vacuum's map would never be cleaned.
         missing = set(self.get_rooms_missing_on_map())
-        for token, task_key in list(self._asks.items()):
-            target = _target_from_task_key(task_key, self.rooms)
-            if target is None or target[0] in missing:
+        for token, ask in list(self._asks.items()):
+            targets = [_target_from_task_key(key, self.rooms) for key in ask["tasks"]]
+            if self._ask_expires(ask) <= now or any(
+                target is None or target[0] in missing for target in targets
+            ):
+                # Unanswered for too long (or stale): take it back and ask anew.
                 await self._async_withdraw_ask(token)
         pending_key = (
             _task_key(self._pending_start.room, self._pending_start.mode)
@@ -1571,6 +1794,7 @@ class VacuumRoomSchedulerManager:
             else None
         )
 
+        to_ask: list[tuple[str, str]] = []
         for room in self.rooms:
             if room in missing:
                 continue
@@ -1600,7 +1824,7 @@ class VacuumRoomSchedulerManager:
                         room, mode, now, interval
                     ):
                         if self.notify_service:
-                            await self._async_ask_room(room, mode, now)
+                            to_ask.append((room, mode))
                         else:
                             # No phone configured: ask by voice as before.
                             await self._async_prompt_room(room, mode, overdue_days)
@@ -1641,6 +1865,9 @@ class VacuumRoomSchedulerManager:
                     # The vacuum is not accepting commands; try again next cycle.
                     return
 
+        if to_ask:
+            await self._async_ask_tasks(to_ask, now)
+
     async def _async_prompt_room(self, room: str, mode: str, overdue_days: int) -> None:
         """Ask the user what to do with an overdue room/mode task."""
         now = dt_util.now()
@@ -1656,15 +1883,14 @@ class VacuumRoomSchedulerManager:
         self._last_prompted[task_key] = now.isoformat()
         await self._async_save_state()
 
-        await self._async_speak(
-            f"Room {room} has not been {_mode_past_participle(mode)} for "
-            f"{overdue_days} days. Say 'jetzt' for now, 'in 2 Stunden', or "
-            "'in 3 Tagen'."
+        texts = MESSAGES[_text_language(self.hass)]
+        await self._async_say(
+            "say_prompt", room=room, days=overdue_days, done=texts["done"].get(mode, mode)
         )
 
     async def _async_schedule_room(self, room: str, mode: str, when: datetime) -> None:
         """Schedule a room/mode clean with reminder."""
-        when_utc = dt_util.as_utc(when)
+        when_utc = dt_util.as_utc(self._after_quiet(when))
         task_key = _task_key(room, mode)
 
         self._scheduled[task_key] = when_utc.isoformat()
@@ -1693,8 +1919,21 @@ class VacuumRoomSchedulerManager:
             )
             return
 
-        self._scheduled.pop(task_key, None)
-        self._cancel_scheduled_callbacks(task_key)
+        # Everything scheduled by now starts together. The user picked the
+        # time, so presence and the time window do not apply.
+        now = dt_util.now()
+        tasks = [(room, mode)]
+        for key, when_str in list(self._scheduled.items()):
+            when = _parse_datetime(when_str)
+            target = _target_from_task_key(key, self.rooms)
+            if key != task_key and (
+                target is None or when is None or when > now + timedelta(minutes=1)
+            ):
+                continue
+            if target is not None and key != task_key:
+                tasks.append(target)
+            self._scheduled.pop(key, None)
+            self._cancel_scheduled_callbacks(key)
         await self._async_save_state()
 
         if not self.automation_enabled:
@@ -1705,46 +1944,52 @@ class VacuumRoomSchedulerManager:
             )
             return
 
-        now = dt_util.now()
-
-        if not self._is_in_time_window(now):
-            next_window = self._next_window_start(now)
-            await self._async_schedule_room(room, mode, next_window)
-            await self._async_speak(
-                f"{room} {_mode_speech(mode)} was outside the preferred cleaning "
-                f"window. I moved it to "
-                f"{dt_util.as_local(next_window).strftime('%H:%M')}."
-            )
-            return
-
-        result = await self._async_start_room_clean(room, mode, reason="scheduled")
+        rooms = list(dict.fromkeys(name for name, _mode in tasks))
+        result = await self._async_start_rooms_now(rooms)
         if result == START_OK:
             return
         if result == START_FAILED:
             await self._async_report_failure(FAILURE_START, room, mode)
 
         retry_at = dt_util.now() + timedelta(minutes=30)
-        await self._async_schedule_room(room, mode, retry_at)
-        await self._async_speak(
-            f"I could not start {room} {_mode_speech(mode)} "
-            f"{START_FAILURE_SPEECH.get(result, 'right now')}. "
-            f"I will retry at {dt_util.as_local(retry_at).strftime('%H:%M')}."
+        for name, task_mode in tasks:
+            await self._async_schedule_room(name, task_mode, retry_at)
+        texts = MESSAGES[_text_language(self.hass)]
+        await self._async_say(
+            "say_start_failed",
+            rooms=", ".join(rooms),
+            reason=texts["reasons"].get(result, result),
+            time=self.get_scheduled(room, mode),
         )
 
     async def _async_send_reminder(
         self, room: str, mode: str, scheduled_at: datetime
     ) -> None:
         """Send TTS reminder 10 minutes before scheduled clean."""
-        await self._async_speak(
-            f"Reminder: {room} is scheduled for {_mode_speech(mode)} at "
-            f"{dt_util.as_local(scheduled_at).strftime('%H:%M')}. "
-            "Please clear the path."
+        # Rooms scheduled for the same time get one reminder, not one each.
+        same = sorted(
+            key
+            for key, when in self._scheduled.items()
+            if _parse_datetime(when) == dt_util.as_utc(scheduled_at)
         )
+        if same and same[0] != _task_key(room, mode):
+            return
+        rooms = list(
+            dict.fromkeys(
+                target[0]
+                for key in same
+                if (target := _target_from_task_key(key, self.rooms)) is not None
+            )
+        ) or [room]
+        await self._async_say("say_reminder", rooms=", ".join(rooms), time=scheduled_at)
 
     def _start_block_reason(
         self, ignore_presence: bool = False, ignore_window: bool = False
     ) -> str | None:
         """Return why a start is not allowed right now, or None."""
+        if self._is_quiet_time(dt_util.now()):
+            # Never in the quiet hours, whoever asks.
+            return START_BLOCKED_QUIET
         if not ignore_presence and self._is_someone_home():
             return START_BLOCKED_PRESENCE
         if not ignore_window and not self._is_in_time_window(dt_util.now()):
@@ -1753,7 +1998,7 @@ class VacuumRoomSchedulerManager:
 
     def _vacuum_is_busy(self) -> bool:
         """Return True if a run is requested, pending, or already in progress."""
-        if self._start_in_flight or self._pending_start is not None:
+        if self._start_in_flight or self._door_waiting or self._pending_start is not None:
             return True
         return _is_vacuum_active_state(self.hass.states.get(self.vacuum_entity_id))
 
@@ -1766,6 +2011,7 @@ class VacuumRoomSchedulerManager:
         ignore_window: bool = False,
         others: tuple[str, ...] = (),
         repeats: int = 1,
+        wait_for_doors: bool = True,
     ) -> str:
         """Request cleaning of one room segment (plus others) if conditions are met.
 
@@ -1785,6 +2031,55 @@ class VacuumRoomSchedulerManager:
                 "Skipping room %s (%s/%s): vacuum is busy", room, mode, reason
             )
             return START_BUSY
+
+        names = [room, *others]
+        closed = [name for name in names if self._door_closed(name)]
+        now = dt_util.now()
+        ask_cooldown = timedelta(hours=DOOR_ASK_COOLDOWN_HOURS)
+        if (
+            closed
+            and wait_for_doors
+            and self._is_someone_home()
+            and any(
+                now - self._door_asked.get(name, datetime.min.replace(tzinfo=now.tzinfo))
+                >= ask_cooldown
+                for name in closed
+            )
+        ):
+            # Ask on the speaker to open the doors; start once they are open
+            # or after DOOR_WAIT_SECONDS, whichever comes first.
+            self._door_waiting = True
+            for name in closed:
+                self._door_asked[name] = now
+            params = (room, mode, reason, ignore_presence, ignore_window, others, repeats)
+
+            @callback
+            def _go(_now: datetime | None = None) -> None:
+                if not self._door_waiting:
+                    return
+                self._cancel_door_wait()
+                self.hass.async_create_task(self._async_start_after_doors(*params))
+
+            @callback
+            def _door_changed(_event: Event) -> None:
+                if not any(self._door_closed(name) for name in closed):
+                    _go()
+
+            self._door_unsubs = [
+                async_track_state_change_event(
+                    self.hass, [self._room_doors[name] for name in closed], _door_changed
+                ),
+                async_call_later(self.hass, DOOR_WAIT_SECONDS, _go),
+            ]
+            self._notify_state_listeners()
+            await self._async_say("door_ask", rooms=", ".join(closed))
+            return START_OK
+        if closed:
+            names = [name for name in names if name not in closed]
+            _LOGGER.info("Skipping %s: door closed", ", ".join(closed))
+            if not names:
+                return START_BLOCKED_DOOR
+            room, others = names[0], tuple(names[1:])
 
         segments: list[int] = []
         for name in (room, *others):
@@ -1816,8 +2111,8 @@ class VacuumRoomSchedulerManager:
             self._last_prompted.pop(task_key, None)
             self._scheduled.pop(task_key, None)
             self._cancel_scheduled_callbacks(task_key)
-            for token, asked_key in list(self._asks.items()):
-                if asked_key == task_key:
+            for token, ask in list(self._asks.items()):
+                if task_key in ask["tasks"]:
                     await self._async_withdraw_ask(token)
         self._cancel_pending_timeout()
         self._unsub_pending_timeout = async_call_later(
@@ -1831,6 +2126,28 @@ class VacuumRoomSchedulerManager:
             "Requested %s for room %s (%s)", _mode_speech(mode), room, reason
         )
         return START_OK
+
+    async def _async_start_after_doors(
+        self,
+        room: str,
+        mode: str,
+        reason: str,
+        ignore_presence: bool,
+        ignore_window: bool,
+        others: tuple[str, ...],
+        repeats: int,
+    ) -> None:
+        """Start once the doors are open or the wait is over."""
+        result = await self._async_start_room_clean(
+            room, mode, reason, ignore_presence, ignore_window, others, repeats,
+            wait_for_doors=False,
+        )
+        if result != START_OK:
+            self._manual_queue = []
+            _LOGGER.info("Start after waiting for doors did not happen (%s)", result)
+        if result == START_FAILED:
+            await self._async_report_failure(FAILURE_START, room, mode)
+        self._notify_state_listeners()
 
     async def _async_dispatch_clean(
         self,
@@ -1975,96 +2292,185 @@ class VacuumRoomSchedulerManager:
             )
         )
 
-    async def _async_ask_room(self, room: str, mode: str, now: datetime) -> None:
-        """Ask on the phone whether a due room may be cleaned now."""
-        task_key = _task_key(room, mode)
-        if task_key in self._asks.values() or not self._is_in_time_window(now):
+    async def _async_ask_tasks(
+        self, tasks: list[tuple[str, str]], now: datetime
+    ) -> None:
+        """Ask on the phone, in one question, whether due rooms may be cleaned now."""
+        if self._asks or self._vacuum_is_busy() or not self._is_in_time_window(now):
+            # One open question at a time; it is asked anew once it expires.
+            # No question while a run is going: it may cover those rooms.
             return
-        last_prompt = _parse_datetime(self._last_prompted.get(task_key))
-        if last_prompt is not None and now - last_prompt < timedelta(
-            hours=self.prompt_cooldown_hours
-        ):
+        cooldown = timedelta(hours=self.prompt_cooldown_hours)
+        tasks = [
+            (room, mode)
+            for room, mode in tasks
+            if (last := self.get_last_prompted(room, mode)) is None or now - last >= cooldown
+        ]
+        if not tasks:
             return
 
         token = secrets.token_hex(6)
         texts = MESSAGES[_text_language(self.hass)]
-        message = texts["ask_message"].format(
-            room=room, mode=texts["modes"].get(mode, mode)
-        )
+        by_room: dict[str, list[str]] = {}
+        for room, mode in tasks:
+            by_room.setdefault(room, []).append(texts["modes"].get(mode, mode))
+        rooms = ", ".join(f"{room} ({' + '.join(modes)})" for room, modes in by_room.items())
+        actions = [{"action": ACTION_ALLOW_PREFIX + token, "title": texts["ask_allow"]}]
+        actions += [
+            {
+                "action": f"{ACTION_LATER_PREFIX}{hours}_{token}",
+                "title": texts["ask_later"].format(hours=hours),
+            }
+            for hours in ASK_LATER_HOURS
+        ]
+        actions += [
+            {
+                "action": ACTION_TIME_PREFIX + token,
+                "title": texts["ask_time"],
+                "behavior": "textInput",
+                "textInputButtonTitle": texts["ask_time_button"],
+                "textInputPlaceholder": texts["ask_time_placeholder"],
+            },
+            {"action": ACTION_DENY_PREFIX + token, "title": texts["ask_deny"]},
+        ]
         sent = await self._async_notify_phone(
             {
                 "title": texts["ask_title"],
-                "message": message,
-                "data": {
-                    "tag": _ask_tag(token),
-                    "actions": [
-                        {"action": ACTION_ALLOW_PREFIX + token, "title": texts["ask_allow"]},
-                        {"action": ACTION_DENY_PREFIX + token, "title": texts["ask_deny"]},
-                    ],
-                },
+                "message": texts["ask_message"].format(rooms=rooms),
+                "data": {"tag": _ask_tag(token), "actions": actions},
             }
         )
         if not sent:
             return
-        self._asks[token] = task_key
-        self._last_prompted[task_key] = now.isoformat()
+        self._asks[token] = {
+            "tasks": [_task_key(room, mode) for room, mode in tasks],
+            "at": now.isoformat(),
+        }
+        for room, mode in tasks:
+            self._last_prompted[_task_key(room, mode)] = now.isoformat()
         await self._async_save_state()
-        _LOGGER.info("Asked on the phone whether to clean %s (%s)", room, mode)
+        _LOGGER.info("Asked on the phone whether to clean %s", rooms)
+
+    @staticmethod
+    def _ask_expires(ask: dict[str, Any]) -> datetime:
+        """Return when an unanswered question is withdrawn and asked anew."""
+        asked = _parse_datetime(ask.get("at")) or dt_util.utc_from_timestamp(0)
+        return asked + timedelta(hours=ASK_REPEAT_HOURS)
 
     async def _async_withdraw_ask(self, token: str) -> None:
-        """Forget an open phone question and remove it from the phone."""
-        if self._asks.pop(token, None) is None:
+        """Forget an open phone question and remove it from the phone.
+
+        Its rooms may be asked about again right away (a declined question
+        instead keeps the prompt cooldown, see _async_answer_ask).
+        """
+        ask = self._asks.pop(token, None)
+        if ask is None:
             return
+        for task_key in ask["tasks"]:
+            self._last_prompted.pop(task_key, None)
+        await self._async_save_state()
         await self._async_notify_phone(
             {"message": "clear_notification", "data": {"tag": _ask_tag(token)}}
         )
 
     @callback
     def _async_notification_action_listener(self, event: Event) -> None:
-        """Handle the allow/deny buttons of a phone question."""
+        """Handle the answer buttons of a phone question."""
         action = str(event.data.get("action") or "")
-        for prefix, allowed in ((ACTION_ALLOW_PREFIX, True), (ACTION_DENY_PREFIX, False)):
-            if action.startswith(prefix):
-                token = action[len(prefix):]
-                if token in self._asks:
-                    self.hass.async_create_task(
-                        self._async_answer_ask(token, allowed)
-                    )
+        decision: str | timedelta | None
+        if action.startswith(ACTION_ALLOW_PREFIX):
+            token, decision = action[len(ACTION_ALLOW_PREFIX):], "now"
+        elif action.startswith(ACTION_DENY_PREFIX):
+            token, decision = action[len(ACTION_DENY_PREFIX):], None
+        elif action.startswith(ACTION_LATER_PREFIX):
+            hours, _sep, token = action[len(ACTION_LATER_PREFIX):].partition("_")
+            if not hours.isdigit():
                 return
-
-    async def _async_answer_ask(self, token: str, allowed: bool) -> None:
-        """Start the room after "allow"; after "deny" wait for the next chance."""
-        task_key = self._asks.pop(token, None)
-        target = _target_from_task_key(task_key, self.rooms) if task_key else None
-        if target is None:
+            decision = timedelta(hours=int(hours))
+        elif action.startswith(ACTION_TIME_PREFIX):
+            token = action[len(ACTION_TIME_PREFIX):]
+            decision = str(event.data.get("reply_text") or "")
+        else:
             return
+        if token in self._asks:
+            self.hass.async_create_task(self._async_answer_ask(token, decision))
+
+    async def _async_answer_ask(
+        self, token: str, decision: str | timedelta | None
+    ) -> None:
+        """Act on an answer: "now", a delay, a typed time, or None for "no"."""
+        ask = self._asks.pop(token, None)
+        if ask is None:
+            return
+        tasks = [
+            target
+            for key in ask["tasks"]
+            if (target := _target_from_task_key(key, self.rooms)) is not None
+        ]
         await self._async_save_state()
-        room, mode = target
-        if not allowed:
+        if not tasks:
+            return
+        rooms = list(dict.fromkeys(room for room, _mode in tasks))
+        texts = MESSAGES[_text_language(self.hass)]
+        now = dt_util.now()
+        if decision is None:
             # The prompt cooldown keeps it from asking again right away; if
-            # everybody leaves, the room is still cleaned automatically.
-            _LOGGER.info("Cleaning %s (%s) was declined on the phone", room, mode)
+            # everybody leaves, the rooms are still cleaned automatically.
+            _LOGGER.info("Cleaning %s was declined on the phone", ", ".join(rooms))
             return
 
-        result = await self._async_start_room_clean(
-            room, mode, reason="phone_allow", ignore_presence=True
+        if decision == "now":
+            result = await self._async_start_rooms_now(rooms)
+            if result == START_OK:
+                return
+            if result == START_FAILED:
+                await self._async_report_failure(FAILURE_START, rooms[0], tasks[0][1])
+                return
+            await self._async_notify_phone(
+                {
+                    "title": texts["ask_title"],
+                    "message": texts["ask_blocked"].format(
+                        room=", ".join(rooms),
+                        reason=texts["reasons"].get(result, result),
+                    ),
+                }
+            )
+            return
+
+        when = (
+            now + decision
+            if isinstance(decision, timedelta)
+            else _parse_start_time(decision, now)
         )
-        if result == START_OK:
+        if when is None:
+            # Unreadable time: say so and ask again at once.
+            await self._async_notify_phone(
+                {
+                    "title": texts["ask_title"],
+                    "message": texts["ask_bad_time"].format(text=decision),
+                }
+            )
+            for room, mode in tasks:
+                self._last_prompted.pop(_task_key(room, mode), None)
+            await self._async_periodic_check()
             return
-        if result == START_FAILED:
-            await self._async_report_failure(FAILURE_START, room, mode)
-            return
-        texts = MESSAGES[_text_language(self.hass)]
+        if when <= now:
+            result = await self._async_start_rooms_now(rooms)
+            if result == START_OK:
+                return
+            when = now + timedelta(minutes=10)
+        when = self._after_quiet(when)
+        for room, mode in tasks:
+            await self._async_schedule_room(room, mode, when)
         await self._async_notify_phone(
             {
                 "title": texts["ask_title"],
-                "message": texts["ask_blocked"].format(
-                    room=room,
-                    mode=texts["modes"].get(mode, mode),
-                    reason=texts["reasons"].get(result, result),
+                "message": texts["ask_scheduled"].format(
+                    rooms=", ".join(rooms), time=dt_util.as_local(when).strftime("%H:%M")
                 ),
             }
         )
+        self._notify_state_listeners()
 
     async def _async_notify_phone(self, data: dict[str, Any]) -> bool:
         """Call the configured notify service; return True if it was sent."""
@@ -2116,6 +2522,20 @@ class VacuumRoomSchedulerManager:
 
         await self._async_notify_phone({"title": texts["title"], "message": message})
 
+    async def _async_say(self, key: str, **values: Any) -> None:
+        """Speak one of the MESSAGES texts in Home Assistant's language.
+
+        Datetime values are spoken as a local time (with the date if not today).
+        """
+        now = dt_util.as_local(dt_util.now())
+        for name, value in values.items():
+            if isinstance(value, datetime):
+                local = dt_util.as_local(value)
+                values[name] = local.strftime(
+                    "%H:%M" if local.date() == now.date() else "%d.%m. %H:%M"
+                )
+        await self._async_speak(MESSAGES[_text_language(self.hass)][key].format(**values))
+
     async def _async_speak(self, message: str) -> None:
         """Send TTS via configured service and media player."""
         if not _is_valid_service(self.tts_service):
@@ -2136,12 +2556,17 @@ class VacuumRoomSchedulerManager:
                 "media_player_entity_id": self.media_player_entity_id,
                 "message": message,
             }
+            if _text_language(self.hass) == "de":
+                service_data["language"] = "de"
         else:
             # Legacy <platform>_say services take the media player as entity_id.
             service_data = {
                 "entity_id": self.media_player_entity_id,
                 "message": message,
             }
+            if _text_language(self.hass) == "de":
+                # The TTS platform may default to another language.
+                service_data["language"] = "de"
 
         try:
             await self.hass.services.async_call(
@@ -2169,6 +2594,14 @@ class VacuumRoomSchedulerManager:
             return
 
         if entity_id == self.presence_entity_id:
+            if (
+                old_state is not None
+                and new_state is not None
+                and old_state.state != new_state.state
+                and not self._is_someone_home()
+            ):
+                # Everybody left: clean due rooms now instead of at the next check.
+                self.hass.async_create_task(self._async_periodic_check())
             self._notify_state_listeners()
             return
 
@@ -2263,6 +2696,13 @@ class VacuumRoomSchedulerManager:
             return
 
         credited = {(room, mode) for room, mode in observed if room in self.rooms}
+        aborted, self._aborted_rooms = self._aborted_rooms, None
+        if aborted is not None:
+            # Cut short by the quiet hours: only rooms it was seen in count,
+            # not the one it was in when it was sent home.
+            credited = {(room, mode) for room, mode in credited if room not in aborted}
+            pending = None
+            self._manual_queue = []
         if pending is not None and pending.room in self.rooms:
             if run_modes and pending.mode not in run_modes:
                 _LOGGER.warning(
@@ -2426,7 +2866,7 @@ class VacuumRoomSchedulerManager:
     def _is_in_time_window(self, now: datetime) -> bool:
         """Check if a datetime is within configured preferred cleaning window."""
         local = dt_util.as_local(now)
-        if local.weekday() in self.quiet_days:
+        if local.weekday() in self.quiet_days or self._is_quiet_time(now):
             return False
         now_time = local.time().replace(second=0, microsecond=0)
 
@@ -2708,6 +3148,24 @@ def _parse_response_text(response: str) -> str | timedelta | None:
     return None
 
 
+def _parse_start_time(text: str, now: datetime) -> datetime | None:
+    """Parse a typed start time: "16:30", "16 Uhr", "jetzt" or "in 2 Stunden"."""
+    relative = _parse_response_text(text)
+    if relative == "now":
+        return now
+    if isinstance(relative, timedelta):
+        return now + relative
+    match = CLOCK_RE.match(text.strip())
+    if match is None:
+        return None
+    hour, minute = int(match.group(1)), int(match.group(2) or 0)
+    if hour > 23 or minute > 59:
+        return None
+    when = dt_util.as_local(now).replace(hour=hour, minute=minute, second=0, microsecond=0)
+    # A time that has passed today means tomorrow.
+    return when if when > now else when + timedelta(days=1)
+
+
 def _bounded_int(digits: str, maximum: int) -> int | None:
     """Parse a digit string, rejecting values above maximum."""
     if len(digits) > len(str(maximum)):
@@ -2726,10 +3184,15 @@ def _ask_tag(token: str) -> str:
     return f"{DOMAIN}_ask_{token}"
 
 
+GERMAN_COUNTRIES = {"DE", "AT", "CH", "LI", "LU"}
+
+
 def _text_language(hass: HomeAssistant) -> str:
     """Return the MESSAGES language for Home Assistant's language."""
     language = str(getattr(hass.config, "language", "") or "").casefold()
-    return "de" if language.startswith("de") else "en"
+    country = str(getattr(hass.config, "country", "") or "").upper()
+    # An English interface in a German-speaking country still gets German texts.
+    return "de" if language.startswith("de") or country in GERMAN_COUNTRIES else "en"
 
 
 def _is_valid_service(value: Any) -> bool:
