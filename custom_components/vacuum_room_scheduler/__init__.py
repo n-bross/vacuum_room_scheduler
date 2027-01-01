@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -587,6 +586,7 @@ class VacuumRoomSchedulerManager:
         self._door_asked: dict[str, datetime] = {}
         # A start waits for doors to open (reserves the vacuum meanwhile).
         self._door_waiting: bool = False
+        self._door_unsubs: list[Callable[[], None]] = []
         # Rooms of a run cut short by the quiet hours that must not count.
         self._aborted_rooms: set[str] | None = None
         self._unsub_quiet: Callable[[], None] | None = None
@@ -743,6 +743,7 @@ class VacuumRoomSchedulerManager:
         if self._unsub_quiet is not None:
             self._unsub_quiet()
             self._unsub_quiet = None
+        self._cancel_door_wait()
 
         await self._async_save_state()
 
@@ -1152,26 +1153,12 @@ class VacuumRoomSchedulerManager:
         state = self.hass.states.get(door) if door else None
         return state is not None and state.state == STATE_OFF
 
-    async def _async_wait_for_doors(self, rooms: list[str]) -> None:
-        """Wait until the rooms' doors are open, at most DOOR_WAIT_SECONDS."""
-        done = asyncio.Event()
-
-        @callback
-        def _check(_event: Event | None = None) -> None:
-            if not any(self._door_closed(room) for room in rooms):
-                done.set()
-
-        doors = [self._room_doors[room] for room in rooms if room in self._room_doors]
-        unsubs = [
-            async_track_state_change_event(self.hass, doors, _check),
-            async_call_later(self.hass, DOOR_WAIT_SECONDS, lambda _now: done.set()),
-        ]
-        try:
-            _check()
-            await done.wait()
-        finally:
-            for unsub in unsubs:
-                unsub()
+    def _cancel_door_wait(self) -> None:
+        """Stop waiting for doors."""
+        for unsub in self._door_unsubs:
+            unsub()
+        self._door_unsubs = []
+        self._door_waiting = False
 
     async def async_set_quiet_day(self, day: int, quiet: bool) -> None:
         """Allow or forbid automatic cleaning on a weekday (0 = Monday)."""
@@ -2058,19 +2045,31 @@ class VacuumRoomSchedulerManager:
                 for name in closed
             )
         ):
-            # Ask on the speaker to open the doors, wait a little, then go.
+            # Ask on the speaker to open the doors; start once they are open
+            # or after DOOR_WAIT_SECONDS, whichever comes first.
             self._door_waiting = True
             for name in closed:
                 self._door_asked[name] = now
-            # A background task: it waits on a timer and must not hold up
-            # anything that waits for Home Assistant to be idle.
-            self.entry.async_create_background_task(
-                self.hass,
-                self._async_start_after_doors(
-                    room, mode, reason, ignore_presence, ignore_window, others, repeats, closed
+            params = (room, mode, reason, ignore_presence, ignore_window, others, repeats)
+
+            @callback
+            def _go(_now: datetime | None = None) -> None:
+                if not self._door_waiting:
+                    return
+                self._cancel_door_wait()
+                self.hass.async_create_task(self._async_start_after_doors(*params))
+
+            @callback
+            def _door_changed(_event: Event) -> None:
+                if not any(self._door_closed(name) for name in closed):
+                    _go()
+
+            self._door_unsubs = [
+                async_track_state_change_event(
+                    self.hass, [self._room_doors[name] for name in closed], _door_changed
                 ),
-                f"{DOMAIN} wait for doors",
-            )
+                async_call_later(self.hass, DOOR_WAIT_SECONDS, _go),
+            ]
             await self._async_say("door_ask", rooms=", ".join(closed))
             return START_OK
         if closed:
@@ -2135,13 +2134,8 @@ class VacuumRoomSchedulerManager:
         ignore_window: bool,
         others: tuple[str, ...],
         repeats: int,
-        closed: list[str],
     ) -> None:
         """Start once the doors are open or the wait is over."""
-        try:
-            await self._async_wait_for_doors(closed)
-        finally:
-            self._door_waiting = False
         result = await self._async_start_room_clean(
             room, mode, reason, ignore_presence, ignore_window, others, repeats,
             wait_for_doors=False,

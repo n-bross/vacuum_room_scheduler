@@ -117,8 +117,9 @@ async def test_closed_door_room_is_skipped_when_nobody_home(hass: HomeAssistant)
 
 async def test_closed_door_asks_on_speaker_and_waits(hass: HomeAssistant) -> None:
     commands = async_mock_service(hass, "vacuum", "send_command")
-    tts = async_mock_service(hass, "tts", "google_translate_say")
     _entry_, manager = await _setup(hass)
+    # After _setup, which registers its own mock of this service.
+    tts = async_mock_service(hass, "tts", "google_translate_say")
     hass.states.async_set(DOOR, "off", {"device_class": "door"})
     await manager.async_set_room_door("Kitchen", DOOR)
 
@@ -130,13 +131,14 @@ async def test_closed_door_asks_on_speaker_and_waits(hass: HomeAssistant) -> Non
 
     # Door opened: both rooms in one run.
     hass.states.async_set(DOOR, "on", {"device_class": "door"})
-    await hass.async_block_till_done(wait_background_tasks=True)
+    await hass.async_block_till_done()
     assert commands[-1].data["params"] == {"segments": [16, 17]}
 
 
 async def test_german_speech(hass: HomeAssistant) -> None:
-    tts = async_mock_service(hass, "tts", "google_translate_say")
     _entry_, manager = await _setup(hass)
+    # After _setup, which registers its own mock of this service.
+    tts = async_mock_service(hass, "tts", "google_translate_say")
     hass.config.country = "DE"
     await manager._async_say("say_reminder", rooms="Küche", time=dt_util.now())
     assert tts[-1].data["language"] == "de"
@@ -145,14 +147,15 @@ async def test_german_speech(hass: HomeAssistant) -> None:
 
 async def test_closed_door_wait_times_out(hass: HomeAssistant) -> None:
     commands = async_mock_service(hass, "vacuum", "send_command")
-    tts = async_mock_service(hass, "tts", "google_translate_say")
     _entry_, manager = await _setup(hass)
+    # After _setup, which registers its own mock of this service.
+    tts = async_mock_service(hass, "tts", "google_translate_say")
     hass.states.async_set(DOOR, "off", {"device_class": "door"})
     await manager.async_set_room_door("Kitchen", DOOR)
 
     assert await manager._async_start_rooms_now(["Kitchen", "Hall"]) == START_OK
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=121))
-    await hass.async_block_till_done(wait_background_tasks=True)
+    await hass.async_block_till_done()
     assert commands[-1].data["params"] == {"segments": [17]}
 
     # Asked recently: the next start does not ask again, it just skips Kitchen.
