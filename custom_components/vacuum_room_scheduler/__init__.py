@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -17,6 +18,7 @@ from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.const import (
     EVENT_STATE_CHANGED,
     STATE_HOME,
+    STATE_OFF,
     STATE_ON,
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
@@ -35,6 +37,8 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import (
     async_call_later,
     async_track_point_in_time,
+    async_track_state_change_event,
+    async_track_time_change,
     async_track_time_interval,
 )
 from homeassistant.helpers.start import async_at_started
@@ -50,6 +54,11 @@ from .const import (
     ACTION_TIME_PREFIX,
     ASK_LATER_HOURS,
     ASK_REPEAT_HOURS,
+    DEFAULT_QUIET_END,
+    DEFAULT_QUIET_START,
+    DOOR_ASK_COOLDOWN_HOURS,
+    DOOR_DEVICE_CLASSES,
+    DOOR_WAIT_SECONDS,
     ATTR_ENTRY_ID,
     ATTR_MODE,
     ATTR_RESPONSE,
@@ -169,12 +178,16 @@ DREAME_DOMAIN = "dreame_vacuum"
 DREAME_CLEAN_SEGMENT = "vacuum_clean_segment"
 START_BUSY = "busy"
 START_FAILED = "failed"
+START_BLOCKED_QUIET = "quiet"
+START_BLOCKED_DOOR = "door"
 
 START_FAILURE_SPEECH = {
     START_BLOCKED_PRESENCE: "because someone is home",
     START_BLOCKED_WINDOW: "because it is outside the preferred cleaning window",
     START_BUSY: "because the vacuum is busy",
     START_FAILED: "because the vacuum did not accept the command",
+    START_BLOCKED_QUIET: "because of the quiet hours",
+    START_BLOCKED_DOOR: "because the door is closed",
 }
 
 VACUUM_STATE_ERROR = "error"
@@ -231,7 +244,10 @@ MESSAGES = {
         "reasons": {
             START_BLOCKED_WINDOW: "außerhalb des Zeitfensters",
             START_BUSY: "der Saugroboter ist beschäftigt",
+            START_BLOCKED_QUIET: "es ist Ruhezeit",
+            START_BLOCKED_DOOR: "die Tür ist zu",
         },
+        "door_ask": "Der Saugroboter möchte gleich putzen. Bitte öffne die Tür für {rooms}.",
         "sync_title": "Saugroboter: Räume synchronisiert",
         "sync_map": "Karte des Saugroboters: {rooms}.",
         "sync_added": "Neu hinzugefügt: {rooms}.",
@@ -265,7 +281,10 @@ MESSAGES = {
         "reasons": {
             START_BLOCKED_WINDOW: "outside the cleaning time window",
             START_BUSY: "the vacuum is busy",
+            START_BLOCKED_QUIET: "it is quiet time",
+            START_BLOCKED_DOOR: "the door is closed",
         },
+        "door_ask": "The vacuum wants to clean soon. Please open the door for {rooms}.",
         "sync_title": "Vacuum: rooms synchronized",
         "sync_map": "Vacuum map: {rooms}.",
         "sync_added": "Added: {rooms}.",
@@ -505,6 +524,8 @@ class VacuumRoomSchedulerManager:
         self.window_end: time = _parse_time(
             self.config.get(CONF_WINDOW_END), DEFAULT_WINDOW_END
         )
+        self.quiet_start: time = _parse_time(None, DEFAULT_QUIET_START)
+        self.quiet_end: time = _parse_time(None, DEFAULT_QUIET_END)
 
         self._configured_rooms: dict[str, int] = _normalize_rooms(
             self.config.get(CONF_ROOMS, [])
@@ -545,6 +566,15 @@ class VacuumRoomSchedulerManager:
         self._due_since: dict[str, str] = {}
         # room -> one of WHEN_HOME_OPTIONS (absent means WHEN_HOME_ASK).
         self._room_when_home: dict[str, str] = {}
+        # room -> door sensor; a closed door makes the room unreachable.
+        self._room_doors: dict[str, str] = {}
+        # room -> when the speaker last asked to open its door.
+        self._door_asked: dict[str, datetime] = {}
+        # A start waits for doors to open (reserves the vacuum meanwhile).
+        self._door_waiting: bool = False
+        # Rooms of a run cut short by the quiet hours that must not count.
+        self._aborted_rooms: set[str] | None = None
+        self._unsub_quiet: Callable[[], None] | None = None
         # Open phone questions: token -> {"tasks": [task keys], "at": asked iso}.
         self._asks: dict[str, dict[str, Any]] = {}
         # room -> interval in days (absent: global interval from the options).
@@ -622,8 +652,11 @@ class VacuumRoomSchedulerManager:
 
         await self._async_save_state()
 
+        self._track_quiet_start()
+
         @callback
         def _async_first_check(_hass: HomeAssistant) -> None:
+            self.hass.async_create_task(self._async_sync_robot_dnd())
             self.hass.async_create_task(self._async_periodic_check())
 
         # Wait for Home Assistant to finish starting: notify services such as
@@ -692,6 +725,9 @@ class VacuumRoomSchedulerManager:
                 unsub()
         self._scheduled_unsubs.clear()
         self._cancel_pending_timeout()
+        if self._unsub_quiet is not None:
+            self._unsub_quiet()
+            self._unsub_quiet = None
 
         await self._async_save_state()
 
@@ -836,6 +872,15 @@ class VacuumRoomSchedulerManager:
             self._load_defaults(data["defaults"], data.get("room_custom", []))
         else:
             self._migrate_to_defaults()
+        raw_doors = data.get("room_doors", {})
+        if isinstance(raw_doors, dict):
+            self._room_doors = {
+                str(room): str(door) for room, door in raw_doors.items() if door
+            }
+        raw_quiet_hours = data.get("quiet_hours")
+        if isinstance(raw_quiet_hours, list) and len(raw_quiet_hours) == 2:
+            self.quiet_start = _parse_time(raw_quiet_hours[0], DEFAULT_QUIET_START)
+            self.quiet_end = _parse_time(raw_quiet_hours[1], DEFAULT_QUIET_END)
         raw_asks = data.get("asks", {})
         if isinstance(raw_asks, dict):
             for token, ask in raw_asks.items():
@@ -884,6 +929,8 @@ class VacuumRoomSchedulerManager:
                 "due_since": self._due_since,
                 "room_when_home": self._room_when_home,
                 "asks": self._asks,
+                "room_doors": self._room_doors,
+                "quiet_hours": [self.quiet_start.isoformat(), self.quiet_end.isoformat()],
                 "last_failure": self._last_failure,
             }
         )
@@ -980,6 +1027,141 @@ class VacuumRoomSchedulerManager:
                 option: value.replace(second=0, microsecond=0).isoformat(),
             },
         )
+
+    async def async_set_quiet_hours(self, key: str, value: time) -> None:
+        """Change when the quiet hours begin or end (key: start or end)."""
+        value = value.replace(second=0, microsecond=0)
+        if key == "start":
+            self.quiet_start = value
+        else:
+            self.quiet_end = value
+        self._track_quiet_start()
+        await self._async_save_state()
+        await self._async_sync_robot_dnd()
+
+    def _is_quiet_time(self, when: datetime) -> bool:
+        """Return True during the quiet hours (nothing may run)."""
+        now_time = dt_util.as_local(when).time().replace(second=0, microsecond=0)
+        start, end = self.quiet_start, self.quiet_end
+        if start == end:
+            return False
+        if start < end:
+            return start <= now_time < end
+        return now_time >= start or now_time < end
+
+    def _after_quiet(self, when: datetime) -> datetime:
+        """Return when, or the end of the quiet hours it falls into."""
+        if not self._is_quiet_time(when):
+            return when
+        local = dt_util.as_local(when)
+        end = local.replace(
+            hour=self.quiet_end.hour, minute=self.quiet_end.minute, second=0, microsecond=0
+        )
+        return end if end > local else end + timedelta(days=1)
+
+    def _track_quiet_start(self) -> None:
+        """(Re)arrange the callback at the start of the quiet hours."""
+        if self._unsub_quiet is not None:
+            self._unsub_quiet()
+        self._unsub_quiet = async_track_time_change(
+            self.hass,
+            self._async_quiet_started,
+            hour=self.quiet_start.hour,
+            minute=self.quiet_start.minute,
+            second=0,
+        )
+
+    @callback
+    def _async_quiet_started(self, _now: datetime) -> None:
+        """Send a run that is still going home when the quiet hours begin."""
+        self._manual_queue = []
+        state = self.hass.states.get(self.vacuum_entity_id)
+        if not _is_vacuum_active_state(state) or str(state.state).casefold() in {
+            "returning",
+            "docked",
+            "drying",
+            "washing",
+        }:
+            return
+        # The room it is in now was not finished: it does not count as done.
+        self._aborted_rooms = {room for room, _mode in self._active_room_modes_from_state(state)}
+        _LOGGER.info("Quiet hours begin: sending the vacuum home")
+        self.hass.async_create_task(self.async_send_home())
+
+    async def _async_sync_robot_dnd(self) -> None:
+        """Set the robot's own do-not-disturb (if it has one) to the quiet hours.
+
+        On Dreame robots this keeps the base from emptying the dust bin at
+        night; drying the mop goes on.
+        """
+        object_id = self.vacuum_entity_id.split(".", 1)[1]
+        switch_id = f"switch.{object_id}_dnd"
+        switch = self.hass.states.get(switch_id)
+        if switch is None:
+            return
+        try:
+            if switch.state != STATE_ON:
+                await self.hass.services.async_call(
+                    "switch", "turn_on", {"entity_id": switch_id}, blocking=True
+                )
+            for key, value in (("start", self.quiet_start), ("end", self.quiet_end)):
+                time_id = f"time.{object_id}_dnd_{key}"
+                state = self.hass.states.get(time_id)
+                if state is None or state.state == value.isoformat():
+                    continue
+                await self.hass.services.async_call(
+                    "time", "set_value", {"entity_id": time_id, "time": value.isoformat()},
+                    blocking=True,
+                )
+        except (HomeAssistantError, vol.Invalid) as err:
+            _LOGGER.warning("Could not set the robot's do-not-disturb: %s", err)
+
+    def get_door_sensors(self) -> dict[str, str]:
+        """Return door sensors: entity id -> name."""
+        return {
+            state.entity_id: str(state.attributes.get("friendly_name") or state.entity_id)
+            for state in self.hass.states.async_all("binary_sensor")
+            if state.attributes.get("device_class") in DOOR_DEVICE_CLASSES
+        }
+
+    def get_room_door(self, room: str) -> str | None:
+        """Return the door sensor of a room, if any."""
+        return self._room_doors.get(room)
+
+    async def async_set_room_door(self, room: str, door: str | None) -> None:
+        """Set (or clear) the door a room is reached through."""
+        if door:
+            self._room_doors[room] = door
+        else:
+            self._room_doors.pop(room, None)
+        await self._async_save_state()
+
+    def _door_closed(self, room: str) -> bool:
+        """Return True if the room's door is known to be closed."""
+        door = self._room_doors.get(room)
+        state = self.hass.states.get(door) if door else None
+        return state is not None and state.state == STATE_OFF
+
+    async def _async_wait_for_doors(self, rooms: list[str]) -> None:
+        """Wait until the rooms' doors are open, at most DOOR_WAIT_SECONDS."""
+        done = asyncio.Event()
+
+        @callback
+        def _check(_event: Event | None = None) -> None:
+            if not any(self._door_closed(room) for room in rooms):
+                done.set()
+
+        doors = [self._room_doors[room] for room in rooms if room in self._room_doors]
+        unsubs = [
+            async_track_state_change_event(self.hass, doors, _check),
+            async_call_later(self.hass, DOOR_WAIT_SECONDS, lambda _now: done.set()),
+        ]
+        try:
+            _check()
+            await done.wait()
+        finally:
+            for unsub in unsubs:
+                unsub()
 
     async def async_set_quiet_day(self, day: int, quiet: bool) -> None:
         """Allow or forbid automatic cleaning on a weekday (0 = Monday)."""
@@ -1711,7 +1893,7 @@ class VacuumRoomSchedulerManager:
 
     async def _async_schedule_room(self, room: str, mode: str, when: datetime) -> None:
         """Schedule a room/mode clean with reminder."""
-        when_utc = dt_util.as_utc(when)
+        when_utc = dt_util.as_utc(self._after_quiet(when))
         task_key = _task_key(room, mode)
 
         self._scheduled[task_key] = when_utc.isoformat()
@@ -1810,6 +1992,9 @@ class VacuumRoomSchedulerManager:
         self, ignore_presence: bool = False, ignore_window: bool = False
     ) -> str | None:
         """Return why a start is not allowed right now, or None."""
+        if self._is_quiet_time(dt_util.now()):
+            # Never in the quiet hours, whoever asks.
+            return START_BLOCKED_QUIET
         if not ignore_presence and self._is_someone_home():
             return START_BLOCKED_PRESENCE
         if not ignore_window and not self._is_in_time_window(dt_util.now()):
@@ -1818,7 +2003,7 @@ class VacuumRoomSchedulerManager:
 
     def _vacuum_is_busy(self) -> bool:
         """Return True if a run is requested, pending, or already in progress."""
-        if self._start_in_flight or self._pending_start is not None:
+        if self._start_in_flight or self._door_waiting or self._pending_start is not None:
             return True
         return _is_vacuum_active_state(self.hass.states.get(self.vacuum_entity_id))
 
@@ -1831,6 +2016,7 @@ class VacuumRoomSchedulerManager:
         ignore_window: bool = False,
         others: tuple[str, ...] = (),
         repeats: int = 1,
+        wait_for_doors: bool = True,
     ) -> str:
         """Request cleaning of one room segment (plus others) if conditions are met.
 
@@ -1850,6 +2036,39 @@ class VacuumRoomSchedulerManager:
                 "Skipping room %s (%s/%s): vacuum is busy", room, mode, reason
             )
             return START_BUSY
+
+        names = [room, *others]
+        closed = [name for name in names if self._door_closed(name)]
+        now = dt_util.now()
+        ask_cooldown = timedelta(hours=DOOR_ASK_COOLDOWN_HOURS)
+        if (
+            closed
+            and wait_for_doors
+            and self._is_someone_home()
+            and any(
+                now - self._door_asked.get(name, datetime.min.replace(tzinfo=now.tzinfo))
+                >= ask_cooldown
+                for name in closed
+            )
+        ):
+            # Ask on the speaker to open the doors, wait a little, then go.
+            self._door_waiting = True
+            for name in closed:
+                self._door_asked[name] = now
+            texts = MESSAGES[_text_language(self.hass)]
+            self.hass.async_create_task(
+                self._async_start_after_doors(
+                    room, mode, reason, ignore_presence, ignore_window, others, repeats, closed
+                )
+            )
+            await self._async_speak(texts["door_ask"].format(rooms=", ".join(closed)))
+            return START_OK
+        if closed:
+            names = [name for name in names if name not in closed]
+            _LOGGER.info("Skipping %s: door closed", ", ".join(closed))
+            if not names:
+                return START_BLOCKED_DOOR
+            room, others = names[0], tuple(names[1:])
 
         segments: list[int] = []
         for name in (room, *others):
@@ -1896,6 +2115,33 @@ class VacuumRoomSchedulerManager:
             "Requested %s for room %s (%s)", _mode_speech(mode), room, reason
         )
         return START_OK
+
+    async def _async_start_after_doors(
+        self,
+        room: str,
+        mode: str,
+        reason: str,
+        ignore_presence: bool,
+        ignore_window: bool,
+        others: tuple[str, ...],
+        repeats: int,
+        closed: list[str],
+    ) -> None:
+        """Start once the doors are open or the wait is over."""
+        try:
+            await self._async_wait_for_doors(closed)
+        finally:
+            self._door_waiting = False
+        result = await self._async_start_room_clean(
+            room, mode, reason, ignore_presence, ignore_window, others, repeats,
+            wait_for_doors=False,
+        )
+        if result != START_OK:
+            self._manual_queue = []
+            _LOGGER.info("Start after waiting for doors did not happen (%s)", result)
+        if result == START_FAILED:
+            await self._async_report_failure(FAILURE_START, room, mode)
+        self._notify_state_listeners()
 
     async def _async_dispatch_clean(
         self,
@@ -2207,6 +2453,7 @@ class VacuumRoomSchedulerManager:
             if result == START_OK:
                 return
             when = now + timedelta(minutes=10)
+        when = self._after_quiet(when)
         for room, mode in tasks:
             await self._async_schedule_room(room, mode, when)
         await self._async_notify_phone(
@@ -2424,6 +2671,13 @@ class VacuumRoomSchedulerManager:
             return
 
         credited = {(room, mode) for room, mode in observed if room in self.rooms}
+        aborted, self._aborted_rooms = self._aborted_rooms, None
+        if aborted is not None:
+            # Cut short by the quiet hours: only rooms it was seen in count,
+            # not the one it was in when it was sent home.
+            credited = {(room, mode) for room, mode in credited if room not in aborted}
+            pending = None
+            self._manual_queue = []
         if pending is not None and pending.room in self.rooms:
             if run_modes and pending.mode not in run_modes:
                 _LOGGER.warning(
@@ -2587,7 +2841,7 @@ class VacuumRoomSchedulerManager:
     def _is_in_time_window(self, now: datetime) -> bool:
         """Check if a datetime is within configured preferred cleaning window."""
         local = dt_util.as_local(now)
-        if local.weekday() in self.quiet_days:
+        if local.weekday() in self.quiet_days or self._is_quiet_time(now):
             return False
         now_time = local.time().replace(second=0, microsecond=0)
 

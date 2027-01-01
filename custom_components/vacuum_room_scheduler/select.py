@@ -11,6 +11,7 @@ from . import VacuumRoomSchedulerManager
 from .const import (
     DATA_MANAGERS,
     DOMAIN,
+    DOOR_NONE,
     ROOM_MODE_OPTIONS,
     SEGMENT_UNASSIGNED,
     WHEN_HOME_OPTIONS,
@@ -34,6 +35,7 @@ async def async_setup_entry(
     for room in manager.rooms:
         entities.append(RoomModeSelect(manager, room))
         entities.append(RoomWhenHomeSelect(manager, room))
+        entities.append(RoomDoorSelect(manager, room))
     async_add_entities(entities)
 
     # One "which room is this" select per room on the vacuum's map. Rooms that
@@ -107,6 +109,54 @@ class RoomWhenHomeSelect(VacuumRoomSchedulerEntity, SelectEntity):
     async def async_select_option(self, option: str) -> None:
         """Change the behavior."""
         await self._manager.async_set_room_when_home_option(self._room, option)
+
+
+class RoomDoorSelect(VacuumRoomSchedulerEntity, SelectEntity):
+    """The door a room is reached through; closed means the room is skipped."""
+
+    _attr_translation_key = "room_door"
+    _attr_icon = "mdi:door"
+
+    def __init__(self, manager: VacuumRoomSchedulerManager, room: str) -> None:
+        """Initialize the select."""
+        super().__init__(manager, f"{room}_door")
+        self._room = room
+        self._attr_translation_placeholders = {"room": room}
+
+    def _labels(self) -> dict[str, str]:
+        """Return option label -> door sensor entity id."""
+        labels: dict[str, str] = {}
+        for entity_id, name in sorted(self._manager.get_door_sensors().items()):
+            labels[name if name not in labels else f"{name} ({entity_id})"] = entity_id
+        return labels
+
+    @property
+    def options(self) -> list[str]:
+        """Return "none" and the door sensors."""
+        options = [DOOR_NONE, *self._labels()]
+        if self.current_option not in options:
+            options.append(self.current_option)
+        return options
+
+    @property
+    def current_option(self) -> str:
+        """Return the selected door."""
+        door = self._manager.get_room_door(self._room)
+        if door is None:
+            return DOOR_NONE
+        return next((label for label, entity_id in self._labels().items() if entity_id == door), door)
+
+    async def async_select_option(self, option: str) -> None:
+        """Change the door."""
+        if option == DOOR_NONE:
+            await self._manager.async_set_room_door(self._room, None)
+            return
+        door = self._labels().get(option) or (
+            option if option in self._manager.get_door_sensors() else None
+        )
+        if door is None:
+            raise ValueError(f"Unknown door {option}")
+        await self._manager.async_set_room_door(self._room, door)
 
 
 class SegmentAreaSelect(VacuumRoomSchedulerEntity, SelectEntity):

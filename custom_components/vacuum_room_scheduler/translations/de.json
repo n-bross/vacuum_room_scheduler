@@ -208,6 +208,12 @@
           "wait": "Warten, bis niemand da ist",
           "clean": "Trotzdem reinigen"
         }
+      },
+      "room_door": {
+        "name": "{room} Tür",
+        "state": {
+          "none": "Keine Tür"
+        }
       }
     },
     "button": {
@@ -235,6 +241,12 @@
       },
       "window_end": {
         "name": "Reinigen bis"
+      },
+      "quiet_start": {
+        "name": "Ruhezeit ab"
+      },
+      "quiet_end": {
+        "name": "Ruhezeit bis"
       }
     }
   },
