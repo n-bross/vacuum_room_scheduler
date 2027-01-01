@@ -200,6 +200,41 @@ async def test_combined_run_credits_both_modes(hass: HomeAssistant) -> None:
     assert manager.get_last_cleaned("Kitchen", "mop") is not None
 
 
+async def test_scheduled_mop_task_starts_as_mop(hass: HomeAssistant) -> None:
+    commands = async_mock_service(hass, "vacuum", "send_command")
+    _entry_, manager = await _setup(hass)
+    await _leave(hass, manager)
+    commands.clear()
+    # Kitchen cleans "both"; the scheduled task is the mop one.
+    await manager._async_schedule_room("Kitchen", "mop", dt_util.now())
+    expected = manager._scheduled[next(k for k in manager._scheduled if k.endswith("mop"))]
+    await manager._async_handle_scheduled_start("Kitchen", "mop", expected)
+    await hass.async_block_till_done()
+    assert manager._pending_start.mode == "mop"
+
+    # No mode telemetry: the requested task is what gets credited.
+    await _set_vacuum(hass, "cleaning")
+    await _set_vacuum(hass, "docked")
+    assert manager.get_last_cleaned("Kitchen", "mop") is not None
+    assert manager.get_last_cleaned("Kitchen", "vacuum") is None
+    assert len(commands) == 1
+
+
+async def test_both_modes_due_run_once_when_combined(hass: HomeAssistant) -> None:
+    commands = async_mock_service(hass, "vacuum", "send_command")
+    _entry_, manager = await _setup(hass)
+    await _leave(hass, manager)
+    commands.clear()
+    tasks = [("Kitchen", "vacuum"), ("Kitchen", "mop")]
+    assert await manager._async_start_tasks_now(tasks) == START_OK
+    # The combined run covers the queued mop run too.
+    await _set_vacuum(hass, "cleaning", cleaning_mode="Sweeping and mopping")
+    await _set_vacuum(hass, "docked")
+    assert manager.get_last_cleaned("Kitchen", "mop") is not None
+    assert len(commands) == 1
+    assert manager._manual_queue == []
+
+
 async def test_old_interval_choices_are_migrated(hass: HomeAssistant, hass_storage) -> None:
     entry = _entry()
     hass_storage[f"{DOMAIN}_{entry.entry_id}"] = {
