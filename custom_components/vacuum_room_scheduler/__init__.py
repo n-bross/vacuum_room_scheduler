@@ -1159,6 +1159,7 @@ class VacuumRoomSchedulerManager:
             unsub()
         self._door_unsubs = []
         self._door_waiting = False
+        self._notify_state_listeners()
 
     async def async_set_quiet_day(self, day: int, quiet: bool) -> None:
         """Allow or forbid automatic cleaning on a weekday (0 = Monday)."""
@@ -2070,6 +2071,7 @@ class VacuumRoomSchedulerManager:
                 ),
                 async_call_later(self.hass, DOOR_WAIT_SECONDS, _go),
             ]
+            self._notify_state_listeners()
             await self._async_say("door_ask", rooms=", ".join(closed))
             return START_OK
         if closed:
