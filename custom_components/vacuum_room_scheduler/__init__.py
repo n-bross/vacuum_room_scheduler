@@ -2044,8 +2044,9 @@ class VacuumRoomSchedulerManager:
         self, tasks: list[tuple[str, str]], now: datetime
     ) -> None:
         """Ask on the phone, in one question, whether due rooms may be cleaned now."""
-        if self._asks or not self._is_in_time_window(now):
+        if self._asks or self._vacuum_is_busy() or not self._is_in_time_window(now):
             # One open question at a time; it is asked anew once it expires.
+            # No question while a run is going: it may cover those rooms.
             return
         cooldown = timedelta(hours=self.prompt_cooldown_hours)
         tasks = [
