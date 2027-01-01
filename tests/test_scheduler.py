@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from pytest_homeassistant_custom_component.common import (
@@ -64,8 +65,10 @@ async def setup(hass: HomeAssistant):
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     manager = hass.data[DOMAIN][DATA_MANAGERS][entry.entry_id]
-    hass.states.async_set(PRESENCE, "off")
-    await hass.async_block_till_done()
+    # Leaving home would start a due room at once; these tests drive starts.
+    with patch.object(manager, "_async_periodic_check", AsyncMock()):
+        hass.states.async_set(PRESENCE, "off")
+        await hass.async_block_till_done()
     return manager, commands, tts
 
 

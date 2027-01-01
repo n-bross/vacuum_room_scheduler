@@ -109,7 +109,7 @@ startet {{ zeit(p.at) }}
 {%- elif p.action == 'ask' -%}
 fragt {{ zeit(p.at) }} auf dem Handy nach, weil schon länger immer jemand da war
 {%- elif p.action == 'answer' -%}
-wartet auf deine Antwort auf dem Handy
+wartet auf deine Antwort auf dem Handy{% if p.at %}, fragt sonst {{ zeit(p.at) }} nochmal{% endif %}
 {%- elif p.action == 'wait_home' and p.ask_at -%}
 fällig, reinigt sobald niemand da ist. Ist {{ zeit(p.ask_at) }} immer noch jemand da, fragt er auf dem Handy nach
 {%- elif p.action == 'wait_home' -%}

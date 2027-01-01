@@ -78,6 +78,12 @@ ASK_AFTER_MAX_DAYS = 14
 EVENT_NOTIFICATION_ACTION = "mobile_app_notification_action"
 ACTION_ALLOW_PREFIX = "VRS_ALLOW_"
 ACTION_DENY_PREFIX = "VRS_DENY_"
+# "Later": VRS_LATER_<hours>_<token>; "at a time": text input with the time.
+ACTION_LATER_PREFIX = "VRS_LATER_"
+ACTION_TIME_PREFIX = "VRS_TIME_"
+ASK_LATER_HOURS = (1, 2)
+# An unanswered phone question is withdrawn and asked again after this long.
+ASK_REPEAT_HOURS = 1
 
 # Vacation mode stretches every interval by this factor, to at least the minimum.
 VACATION_INTERVAL_FACTOR = 3
