@@ -664,11 +664,11 @@ async def test_plan_explains_what_happens_next(hass: HomeAssistant) -> None:
     _entry_, manager = await _setup(hass, notify_service="notify.mobile_app_phone")
     async_mock_service(hass, "notify", "mobile_app_phone")
     now = dt_util.now()
-    # Kitchen is due for both (since 3 days), Hall was cleaned recently.
+    # Kitchen is due for both (since 3 days), Hall was cleaned today.
     _mark_cleaned(manager, "Kitchen", "vacuum", 4)
     _mark_cleaned(manager, "Kitchen", "mop", 4)
-    _mark_cleaned(manager, "Hall", "vacuum", 0.5)
-    _mark_cleaned(manager, "Hall", "mop", 0.5)
+    _mark_cleaned(manager, "Hall", "vacuum", 0)
+    _mark_cleaned(manager, "Hall", "mop", 0)
     await manager.async_set_room_interval_days("Hall", 2)
     manager._last_prompted.clear()
 
@@ -677,7 +677,7 @@ async def test_plan_explains_what_happens_next(hass: HomeAssistant) -> None:
     assert plan["Kitchen"]["modes"] == ["vacuum", "mop"]
     assert plan["Hall"]["action"] == "planned"
     assert plan["Hall"]["modes"] == ["vacuum", "mop"]
-    assert plan["Hall"]["at"] > now + timedelta(days=1)
+    assert plan["Hall"]["at"].date() == dt_util.as_local(now).date() + timedelta(days=2)
 
     # Asked a moment ago: the next question waits for the cooldown.
     manager._last_prompted["Kitchen::vacuum"] = now.isoformat()
@@ -724,20 +724,20 @@ async def test_phone_asks_only_after_days_of_someone_home(hass: HomeAssistant) -
     assert hass.states.get("number.vacuum_room_scheduler_kitchen_ask_after_days").state == "2"
 
     # Just became due while someone is home: no question, wait for an empty home.
-    _mark_cleaned(manager, "Kitchen", "vacuum", 1.2)
-    _mark_cleaned(manager, "Kitchen", "mop", 1.2)
-    _mark_cleaned(manager, "Hall", "vacuum", 0.2)
-    _mark_cleaned(manager, "Hall", "mop", 0.2)
+    _mark_cleaned(manager, "Kitchen", "vacuum", 1)
+    _mark_cleaned(manager, "Kitchen", "mop", 1)
+    _mark_cleaned(manager, "Hall", "vacuum", 0)
+    _mark_cleaned(manager, "Hall", "mop", 0)
     await manager._async_periodic_check()
     assert _asks(notify) == []
     kitchen = manager.get_plan(now)[0]
     assert kitchen["action"] == "wait_home"
-    assert kitchen["ask_at"] > now + timedelta(days=1, hours=12)
+    assert kitchen["ask_at"].date() == dt_util.as_local(now).date() + timedelta(days=2)
     assert hass.states.get(STATUS).state == "waiting_presence"
 
-    # Still someone home after more than 2 days overdue: now the phone asks.
-    _mark_cleaned(manager, "Kitchen", "vacuum", 3.5)
-    _mark_cleaned(manager, "Kitchen", "mop", 3.5)
+    # Still someone home after 2 days overdue: now the phone asks.
+    _mark_cleaned(manager, "Kitchen", "vacuum", 3)
+    _mark_cleaned(manager, "Kitchen", "mop", 3)
     await manager._async_periodic_check()
     assert len(_asks(notify)) == 1
     assert "Kitchen" in _asks(notify)[0].data["message"]
@@ -756,7 +756,7 @@ async def test_ask_after_days_per_room(hass: HomeAssistant) -> None:
     entry, manager = await _setup(hass, notify_service="notify.mobile_app_phone")
     for room in ("Kitchen", "Hall"):
         for mode in ("vacuum", "mop"):
-            _mark_cleaned(manager, room, mode, 2.5)  # 1.5 days overdue
+            _mark_cleaned(manager, room, mode, 2)  # 1 day overdue
 
     await manager._async_periodic_check()
     assert _asks(notify) == []
@@ -949,3 +949,63 @@ async def test_dreame_clean_segment_service_is_preferred(hass: HomeAssistant) ->
     await manager.async_clean_room_now("kitchen", repeats=2)
     assert dreame[-1].data == {"entity_id": VACUUM, "segments": [16], "repeats": 2}
     assert not commands
+
+
+async def test_daily_room_cleaned_after_window_is_still_due_next_day(
+    hass: HomeAssistant, freezer
+) -> None:
+    freezer.move_to("2027-01-02T14:06:00+00:00")
+    await hass.config.async_set_time_zone("UTC")
+    notify = async_mock_service(hass, "notify", "mobile_app_phone")
+    _entry_, manager = await _setup(
+        hass,
+        notify_service="notify.mobile_app_phone",
+        window_start="14:00:00",
+        window_end="17:00:00",
+    )
+    notify.clear()
+    manager._asks.clear()
+    manager._last_prompted.clear()
+
+    # Cleaned yesterday evening after the 14:00-17:00 window ended.
+    yesterday_late = dt_util.as_local(dt_util.now()).replace(
+        hour=17, minute=30, second=0, microsecond=0
+    ) - timedelta(days=1)
+    for room in ("Kitchen", "Hall"):
+        for mode in ("vacuum", "mop"):
+            manager._last_cleaned[f"{room}::{mode}"] = yesterday_late.isoformat()
+
+    # Today at 14:06: still due today and asks right away (ask_after_days=0).
+    assert ("Kitchen", "vacuum") in manager.get_due_tasks()
+    assert ("Hall", "vacuum") in manager.get_due_tasks()
+    await manager._async_periodic_check()
+    assert len(_asks(notify)) == 1
+
+    # Once cleaned today even after 17:00, next due is tomorrow at 14:00 (not 04.01.).
+    today_late = dt_util.as_local(dt_util.now()).replace(
+        hour=17, minute=30, second=0, microsecond=0
+    )
+    for room in ("Kitchen", "Hall"):
+        for mode in ("vacuum", "mop"):
+            manager._last_cleaned[f"{room}::{mode}"] = today_late.isoformat()
+    plan = {item["room"]: item for item in manager.get_plan(today_late)}
+    assert plan["Kitchen"]["action"] == "planned"
+    assert plan["Kitchen"]["at"] == dt_util.as_local(today_late).replace(
+        hour=14, minute=0, second=0, microsecond=0
+    ) + timedelta(days=1)
+
+
+async def test_next_window_start_respects_quiet_hours_same_day(
+    hass: HomeAssistant, freezer
+) -> None:
+    freezer.move_to("2027-01-02T10:00:00+00:00")
+    await hass.config.async_set_time_zone("UTC")
+    _entry_, manager = await _setup(
+        hass, window_start="09:00:00", window_end="17:00:00"
+    )
+    await manager.async_set_quiet_hours("start", dt_util.parse_time("20:00"))
+    await manager.async_set_quiet_hours("end", dt_util.parse_time("12:00"))
+
+    now = dt_util.now()
+    next_allowed = manager._next_window_start(now)
+    assert next_allowed == dt_util.as_local(now).replace(hour=12, minute=0)
