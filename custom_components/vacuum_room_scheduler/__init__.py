@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta, time
+from datetime import date, datetime, timedelta, time
 import logging
 import re
 import secrets
@@ -1285,19 +1285,26 @@ class VacuumRoomSchedulerManager:
         await self._async_save_state()
         self.hass.async_create_task(self._async_periodic_check())
 
+    def _due_day(self, last_cleaned: datetime, interval: int) -> date:
+        """Return the local calendar day a room/mode task becomes due."""
+        return dt_util.as_local(last_cleaned).date() + timedelta(days=interval)
+
     def _due_since_time(self, room: str, mode: str, now: datetime, interval: int) -> datetime:
         """Return since when a due room/mode task has been due."""
         task_key = _task_key(room, mode)
         last_cleaned = _parse_datetime(self._last_cleaned.get(task_key))
         if last_cleaned is not None:
-            return last_cleaned + timedelta(days=interval)
-        return _parse_datetime(self._due_since.get(task_key)) or now
+            return dt_util.as_utc(
+                dt_util.start_of_local_day(self._due_day(last_cleaned, interval))
+            )
+        first_due = _parse_datetime(self._due_since.get(task_key)) or now
+        return dt_util.as_utc(dt_util.start_of_local_day(dt_util.as_local(first_due).date()))
 
     def _ask_time(self, room: str, mode: str, now: datetime, interval: int) -> datetime:
         """Return from when the phone may ask about a due task while someone is home."""
-        return self._due_since_time(room, mode, now, interval) + timedelta(
-            days=self.get_room_ask_after_days(room)
-        )
+        due_day = dt_util.as_local(self._due_since_time(room, mode, now, interval)).date()
+        ask_day = due_day + timedelta(days=self.get_room_ask_after_days(room))
+        return dt_util.as_utc(dt_util.start_of_local_day(ask_day))
 
     async def async_set_vacation_mode(self, enabled: bool) -> None:
         """Turn vacation mode (much longer intervals, no prompts) on or off."""
@@ -1737,23 +1744,31 @@ class VacuumRoomSchedulerManager:
         return plan
 
     def _next_window_start(self, when: datetime) -> datetime:
-        """Return when, if inside the time window, else the next window start."""
-        when = dt_util.as_local(when)
-        if self._is_in_time_window(when):
-            return when
-        start = when.replace(
-            hour=self.window_start.hour,
-            minute=self.window_start.minute,
-            second=0,
-            microsecond=0,
-        )
-        if start <= when:
-            start += timedelta(days=1)
-        for _ in range(7):
-            if start.weekday() not in self.quiet_days:
-                break
-            start += timedelta(days=1)
-        return start
+        """Return when, if inside the time window, else the next allowed time."""
+        candidate = dt_util.as_local(when)
+        for _ in range(16):
+            if self._is_in_time_window(candidate):
+                return candidate
+            if candidate.weekday() in self.quiet_days:
+                candidate = dt_util.start_of_local_day(
+                    candidate.date() + timedelta(days=1)
+                )
+                continue
+            if self._is_quiet_time(candidate):
+                after = self._after_quiet(candidate)
+                if after > candidate:
+                    candidate = after
+                    continue
+            start = candidate.replace(
+                hour=self.window_start.hour,
+                minute=self.window_start.minute,
+                second=0,
+                microsecond=0,
+            )
+            if start <= candidate:
+                start += timedelta(days=1)
+            candidate = start
+        return candidate
 
     def get_status(self) -> str:
         """Return a short explanation of what the scheduler is doing."""
@@ -1787,7 +1802,8 @@ class VacuumRoomSchedulerManager:
         if last_cleaned is None or interval is None:
             return None
 
-        return dt_util.as_utc(last_cleaned + timedelta(days=interval))
+        due_start = dt_util.start_of_local_day(self._due_day(last_cleaned, interval))
+        return dt_util.as_utc(self._next_window_start(due_start))
 
     @callback
     def _notify_state_listeners(self) -> None:
@@ -2911,7 +2927,7 @@ class VacuumRoomSchedulerManager:
     def _days_since_clean(
         self, room: str, mode: str, now: datetime, interval: int
     ) -> int:
-        """Return whole days since a room/mode task was last cleaned.
+        """Return whole calendar days since a room/mode task was last cleaned.
 
         A task that was never cleaned counts as due (returns the interval).
         """
@@ -2920,7 +2936,9 @@ class VacuumRoomSchedulerManager:
         if last_cleaned is None:
             return interval
 
-        return max(0, (now - last_cleaned).days)
+        today = dt_util.as_local(now).date()
+        last_day = dt_util.as_local(last_cleaned).date()
+        return max(0, (today - last_day).days)
 
     def _effective_interval_days(self, room: str, mode: str) -> int | None:
         """Return the interval in force for a room/mode task, None for never."""
